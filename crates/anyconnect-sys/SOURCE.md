@@ -1,0 +1,40 @@
+# Pinned source
+
+`vendor/openconnect` is a Git submodule pinned to the official OpenConnect 9.20
+tag. It is the implementation used for the AnyConnect protocol and the sole
+input for the generated Rust FFI declarations.
+
+- Release: `v9.20`
+- Commit: `8ae87c089bac597d9e09902bbedd03e0c45d8269`
+- Git tree: `783e1dc3293736a2b0e21be8a20582270ccf204a`
+- Repository: <https://gitlab.com/openconnect/openconnect.git>
+- Archive: `openconnect-9.20.tar.gz`
+- SHA-256: `607a1c96d7615a136810a83c412a38336e987f949fc79c8547e807f5349e506a`
+- License: LGPL-2.1-only (`vendor/openconnect/COPYING.LGPL`)
+
+The upstream Git tag does not contain the Autoconf output shipped in the
+official release archive. `build-aux/openconnect-9.20` contains only those
+generated release files. The build script merges the pinned Git tree and this
+release overlay under `OUT_DIR` before compiling. This preserves the previous
+release-tarball build without requiring Autoconf, Automake, or Libtool on
+consumer machines. Files present in both inputs are byte-identical.
+
+For Git checkouts, initialize the source with:
+
+```text
+git submodule update --init --recursive
+./scripts/verify-openconnect-source.sh
+```
+
+Cargo packages contain the flattened source and release overlay, so registry
+consumers do not need Git or submodule initialization.
+
+The build deliberately disables optional system-dependent integrations
+(GnuTLS, libproxy, PKCS#11, software tokens, PC/SC, GSSAPI and LZ4). The
+built-in JSON parser and OpenSSL backend are used. libxml2 and zlib remain
+required by upstream.
+
+On Android, `openssl-src` intentionally disables OpenSSL's `FILE *` helpers.
+The two `src/android_openssl_stdio.*` shim files restore the four helpers used
+by OpenConnect in terms of OpenSSL's public BIO API; the pinned OpenConnect
+source itself remains unmodified.

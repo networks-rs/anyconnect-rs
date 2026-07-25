@@ -1,0 +1,17 @@
+[package]
+name = "anyconnect-mobile-e2e-runner"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+anyconnect = { path = "../../../crates/anyconnect", default-features = false, features = ["vendored-openssl"] }
+
+[features]
+static = ["anyconnect/static"]
+
+[workspace]

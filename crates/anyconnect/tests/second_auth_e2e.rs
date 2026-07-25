@@ -1,0 +1,929 @@
+use std::{
+    fs,
+    io::{ErrorKind, Read, Write},
+    net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
+    path::PathBuf,
+    process,
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyconnect::{
+    AuthFormResult, Client, DnsResolution, FormOptionKind, TokenLockResult, TokenMode,
+};
+use openssl::{
+    pkey::PKey,
+    ssl::{SslAcceptor, SslMethod, SslStream, SslVerifyMode},
+    x509::X509,
+};
+
+const RFC_4226_SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+const SERVER_CERTIFICATE: &[u8] = include_bytes!("certs/server-cert.pem");
+const SERVER_KEY: &[u8] = include_bytes!("certs/server-key.pem");
+const TEST_CA: &[u8] = include_bytes!("certs/ca.pem");
+const PRIMARY_CERTIFICATE: &[u8] = include_bytes!("certs/user-cert.pem");
+const PRIMARY_KEY: &[u8] = include_bytes!("certs/user-key-pkcs8.pem");
+const SECONDARY_CERTIFICATE: &[u8] = include_bytes!("certs/ec-cert.pem");
+const SECONDARY_KEY: &[u8] = include_bytes!("certs/ec-key-pkcs8.pem");
+
+fn serialize_openconnect() -> MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .expect("OpenConnect E2E lock")
+}
+
+struct HttpResponse {
+    body: String,
+}
+
+struct TestServer {
+    url: String,
+    thread: thread::JoinHandle<Result<Vec<String>, String>>,
+}
+
+impl TestServer {
+    fn finish(self) -> Vec<String> {
+        self.thread
+            .join()
+            .expect("TLS test server panicked")
+            .expect("TLS test server failed")
+    }
+}
+
+struct TestCertificateFiles {
+    directory: PathBuf,
+}
+
+impl TestCertificateFiles {
+    fn create() -> Result<Self, String> {
+        let directory =
+            std::env::temp_dir().join(format!("anyconnect-rs-certificates-{}", process::id()));
+        if directory.exists() {
+            fs::remove_dir_all(&directory).map_err(|error| error.to_string())?;
+        }
+        fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        for (name, contents) in [
+            ("primary-cert.pem", PRIMARY_CERTIFICATE),
+            ("primary-key.pem", PRIMARY_KEY),
+            ("secondary-cert.pem", SECONDARY_CERTIFICATE),
+            ("secondary-key.pem", SECONDARY_KEY),
+        ] {
+            fs::write(directory.join(name), contents).map_err(|error| error.to_string())?;
+        }
+        Ok(Self { directory })
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.directory.join(name)
+    }
+}
+
+impl Drop for TestCertificateFiles {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn spawn_server(
+    expected_requests: usize,
+    request_client_certificate: bool,
+    mut handler: impl FnMut(usize, &str, bool) -> Result<HttpResponse, String> + Send + 'static,
+) -> Result<TestServer, String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| error.to_string())?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let address = listener.local_addr().map_err(|error| error.to_string())?;
+
+    let mut tls =
+        SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).map_err(|e| e.to_string())?;
+    let server_certificate =
+        X509::from_pem(SERVER_CERTIFICATE).map_err(|error| error.to_string())?;
+    let server_key = PKey::private_key_from_pem(SERVER_KEY).map_err(|error| error.to_string())?;
+    tls.set_certificate(&server_certificate)
+        .map_err(|error| error.to_string())?;
+    tls.set_private_key(&server_key)
+        .map_err(|error| error.to_string())?;
+    tls.check_private_key().map_err(|error| error.to_string())?;
+    if request_client_certificate {
+        let ca = X509::from_pem(TEST_CA).map_err(|error| error.to_string())?;
+        tls.cert_store_mut()
+            .add_cert(ca.clone())
+            .map_err(|error| error.to_string())?;
+        tls.add_client_ca(&ca).map_err(|error| error.to_string())?;
+        tls.set_verify_callback(SslVerifyMode::PEER, |_, _| true);
+    }
+    let tls = Arc::new(tls.build());
+
+    let server_thread = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut requests = Vec::with_capacity(expected_requests);
+        while requests.len() < expected_requests {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "timed out after receiving {} of {expected_requests} requests",
+                    requests.len()
+                ));
+            }
+            let (tcp, _) = match listener.accept() {
+                Ok(connection) => connection,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(error) => return Err(error.to_string()),
+            };
+            tcp.set_nonblocking(false)
+                .map_err(|error| error.to_string())?;
+            tcp.set_read_timeout(Some(Duration::from_secs(5)))
+                .map_err(|error| error.to_string())?;
+            tcp.set_write_timeout(Some(Duration::from_secs(5)))
+                .map_err(|error| error.to_string())?;
+            let mut stream = match tls.accept(tcp) {
+                Ok(stream) => stream,
+                Err(error) => return Err(format!("TLS accept failed: {error}")),
+            };
+            let has_peer_certificate = stream.ssl().peer_certificate().is_some();
+            let mut buffered = Vec::new();
+            while requests.len() < expected_requests {
+                let body = match read_request(&mut stream, &mut buffered) {
+                    Ok(Some(body)) => body,
+                    Ok(None) => break,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::UnexpectedEof
+                                | ErrorKind::ConnectionReset
+                                | ErrorKind::BrokenPipe
+                        ) =>
+                    {
+                        break;
+                    }
+                    Err(error) => return Err(format!("read request failed: {error}")),
+                };
+                let index = requests.len();
+                let response = handler(index, &body, has_peer_certificate)?;
+                requests.push(body);
+                write_response(&mut stream, &response.body)
+                    .map_err(|error| format!("write response failed: {error}"))?;
+            }
+        }
+        Ok(requests)
+    });
+
+    Ok(TestServer {
+        url: format!("https://{address}/auth"),
+        thread: server_thread,
+    })
+}
+
+fn read_request(
+    stream: &mut SslStream<TcpStream>,
+    buffered: &mut Vec<u8>,
+) -> std::io::Result<Option<String>> {
+    loop {
+        if let Some(header_end) = find_bytes(buffered, b"\r\n\r\n") {
+            let body_start = header_end + 4;
+            let headers = String::from_utf8_lossy(&buffered[..header_end]);
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or_default();
+            let request_end = body_start + content_length;
+            if buffered.len() >= request_end {
+                let body = String::from_utf8(buffered[body_start..request_end].to_vec())
+                    .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error))?;
+                buffered.drain(..request_end);
+                return Ok(Some(body));
+            }
+        }
+
+        let mut chunk = [0_u8; 8 * 1024];
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            if buffered.is_empty() {
+                return Ok(None);
+            }
+            return Err(std::io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "truncated HTTP request",
+            ));
+        }
+        buffered.extend_from_slice(&chunk[..read]);
+    }
+}
+
+fn write_response(stream: &mut SslStream<TcpStream>, body: &str) -> std::io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+        body.len()
+    )?;
+    stream.flush()
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn require(body: &str, value: &str) -> Result<(), String> {
+    if body.contains(value) {
+        Ok(())
+    } else {
+        Err(format!("request did not contain {value:?}:\n{body}"))
+    }
+}
+
+fn require_absent(body: &str, value: &str) -> Result<(), String> {
+    if body.contains(value) {
+        Err(format!("request unexpectedly contained {value:?}:\n{body}"))
+    } else {
+        Ok(())
+    }
+}
+
+fn element_text<'a>(body: &'a str, name: &str) -> Option<&'a str> {
+    let opening = format!("<{name}>");
+    let closing = format!("</{name}>");
+    let start = body.find(&opening)? + opening.len();
+    let end = body[start..].find(&closing)? + start;
+    Some(&body[start..end])
+}
+
+fn assert_webvpn_cookie(client: &Client, expected: &str) {
+    let cookie = client.cookie().expect("OpenConnect returned no cookie");
+    assert!(
+        cookie == expected || cookie.ends_with(&format!("; webvpn={expected}")),
+        "unexpected OpenConnect cookie: {cookie}"
+    );
+}
+
+fn auth_response(id: &str, state: &str, form: &str) -> HttpResponse {
+    HttpResponse {
+        body: format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
+  <opaque><state>{state}</state></opaque>
+  <auth id="{id}">{form}</auth>
+</config-auth>"#
+        ),
+    }
+}
+
+fn success_response(cookie: &str) -> HttpResponse {
+    HttpResponse {
+        body: format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<config-auth client="vpn" type="complete" aggregate-auth-version="2">
+  <session-token>{cookie}</session-token>
+  <auth id="success"/>
+</config-auth>"#
+        ),
+    }
+}
+
+fn group_login_form() -> &'static str {
+    r#"
+    <banner>Secondary authentication E2E</banner>
+    <message>Choose a group and authenticate</message>
+    <form method="post">
+      <select name="group_list" label="Group">
+        <option value="primary" auth-type="password" selected="true">Primary only</option>
+        <option value="dual-fixed" auth-type="password+otp" second-auth="1"
+                secondary_username="fixed-backup"
+                override-name="fixed-name" override-label="Fixed label">Dual fixed</option>
+        <option value="dual-editable" auth-type="password+otp" second-auth="1"
+                secondary_username="suggested-backup"
+                secondary_username_editable="true">Dual editable</option>
+        <option value="noaaa" auth-type="certificate" second-auth="1" noaaa="1">Certificate only</option>
+      </select>
+      <input type="text" name="username" label="Primary username"/>
+      <input type="password" name="password" label="Primary password"/>
+      <input type="text" name="secondary_username" label="Secondary username" second-auth="1"/>
+      <input type="password" name="secondary_password" label="Secondary password" second-auth="1"/>
+      <input type="hidden" name="request_id" value="group-login"/>
+    </form>
+    "#
+}
+
+#[derive(Debug)]
+struct FieldSnapshot {
+    name: String,
+    kind: FormOptionKind,
+    value: Option<String>,
+    ignored: bool,
+    second_auth: bool,
+    auth_group: bool,
+}
+
+#[derive(Default)]
+struct FormTrace {
+    callback_index: usize,
+    errors: Vec<String>,
+}
+
+fn check(trace: &mut FormTrace, condition: bool, message: impl Into<String>) {
+    if !condition {
+        trace.errors.push(message.into());
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn group_policies_and_all_password_challenges_complete_over_tls() {
+    let _openconnect_guard = serialize_openconnect();
+    let server = spawn_server(10, false, |index, body, _| {
+        match index {
+            0 => {
+                require(body, r#"type="init""#)?;
+                require_absent(body, "<group-select>")?;
+                Ok(auth_response("main", "group-primary", group_login_form()))
+            }
+            1 => {
+                require(body, r#"type="init""#)?;
+                require(body, "<group-select>dual-fixed</group-select>")?;
+                Ok(auth_response("main", "group-fixed", group_login_form()))
+            }
+            2 => {
+                require(body, "<group-select>dual-editable</group-select>")?;
+                Ok(auth_response(
+                    "main",
+                    "group-editable",
+                    group_login_form(),
+                ))
+            }
+            3 => {
+                require(body, "<group-select>noaaa</group-select>")?;
+                Ok(auth_response("main", "group-noaaa", group_login_form()))
+            }
+            4 => {
+                require(body, "<group-select>dual-fixed</group-select>")?;
+                Ok(auth_response(
+                    "main",
+                    "group-submit",
+                    group_login_form(),
+                ))
+            }
+            5 => {
+                require(body, r#"type="auth-reply""#)?;
+                require(body, "<state>group-submit</state>")?;
+                require(body, "<group-select>dual-fixed</group-select>")?;
+                require(body, "<username>primary-user</username>")?;
+                require(body, "<password>primary-secret</password>")?;
+                require(
+                    body,
+                    "<secondary_username>fixed-backup</secondary_username>",
+                )?;
+                require(
+                    body,
+                    "<secondary_password>secondary-secret</secondary_password>",
+                )?;
+                Ok(auth_response(
+                    "challenge",
+                    "otp",
+                    r#"<message>OTP challenge</message><form method="post">
+                         <input type="password" name="answer" label="OTP" second-auth="1"/>
+                       </form>"#,
+                ))
+            }
+            6 => {
+                require(body, "<state>otp</state>")?;
+                require(body, "<password>654321</password>")?;
+                require_absent(body, "<answer>")?;
+                Ok(auth_response(
+                    "challenge",
+                    "pin",
+                    r#"<message>Choose PIN</message><form method="post">
+                         <input type="password" name="whichpin" label="New PIN" second-auth="1"/>
+                         <input type="password" name="verify_pin" label="Verify PIN" second-auth="1"/>
+                       </form>"#,
+                ))
+            }
+            7 => {
+                require(body, "<state>pin</state>")?;
+                require(body, "<password>1357</password>")?;
+                require_absent(body, "verify_pin")?;
+                Ok(auth_response(
+                    "challenge",
+                    "password-change",
+                    r#"<message>Change password</message><form method="post">
+                         <input type="password" name="new_password" label="New password" second-auth="1"/>
+                         <input type="password" name="verify_password" label="Verify password" second-auth="1"/>
+                       </form>"#,
+                ))
+            }
+            8 => {
+                require(body, "<state>password-change</state>")?;
+                require(body, "<password>new-secondary-secret</password>")?;
+                require_absent(body, "verify_password")?;
+                Ok(auth_response(
+                    "challenge",
+                    "next-token",
+                    r#"<message>Next token</message><form method="post">
+                         <input type="password" name="answer" label="Next OTP" second-auth="1"/>
+                       </form>"#,
+                ))
+            }
+            9 => {
+                require(body, "<state>next-token</state>")?;
+                require(body, "<password>777777</password>")?;
+                Ok(success_response("e2e-secondary-session"))
+            }
+            _ => Err(format!("unexpected request {index}")),
+        }
+    })
+    .expect("start TLS server");
+
+    let trace = Arc::new(Mutex::new(FormTrace::default()));
+    let callback_trace = Arc::clone(&trace);
+    let mut client = Client::builder()
+        .url(&server.url)
+        .certificate_validator(|_| true)
+        .authentication_handler(move |form| {
+            let mut trace = callback_trace.lock().expect("form trace lock");
+            let callback_index = trace.callback_index;
+            trace.callback_index += 1;
+
+            let fields: Vec<_> = form
+                .options()
+                .map(|option| FieldSnapshot {
+                    name: option.name().unwrap_or_default(),
+                    kind: option.kind(),
+                    value: option.value(),
+                    ignored: option.is_ignored(),
+                    second_auth: option.is_second_auth(),
+                    auth_group: option.is_auth_group(),
+                })
+                .collect();
+
+            if callback_index <= 4 {
+                check(
+                    &mut trace,
+                    form.id().as_deref() == Some("main"),
+                    format!("callback {callback_index}: expected main form"),
+                );
+                check(
+                    &mut trace,
+                    form.has_second_auth(),
+                    format!("callback {callback_index}: missing second auth"),
+                );
+                let selected = form.selected_auth_group().map(|choice| choice.name);
+                let expected = match callback_index {
+                    0 => "primary",
+                    1 | 4 => "dual-fixed",
+                    2 => "dual-editable",
+                    3 => "noaaa",
+                    _ => unreachable!(),
+                };
+                check(
+                    &mut trace,
+                    selected.as_deref() == Some(expected),
+                    format!(
+                        "callback {callback_index}: selected group {selected:?}, expected {expected}"
+                    ),
+                );
+
+                let choices = form.auth_group_choices();
+                check(
+                    &mut trace,
+                    choices.len() == 4,
+                    format!("callback {callback_index}: incomplete group choices"),
+                );
+                if let Some(fixed) = choices.iter().find(|choice| choice.name == "dual-fixed") {
+                    check(
+                        &mut trace,
+                        fixed.second_auth
+                            && fixed.secondary_username.as_deref() == Some("fixed-backup")
+                            && !fixed.secondary_username_editable
+                            && fixed.override_name.as_deref() == Some("fixed-name")
+                            && fixed.override_label.as_deref() == Some("Fixed label"),
+                        format!("callback {callback_index}: fixed group metadata {fixed:?}"),
+                    );
+                } else {
+                    trace.errors.push("dual-fixed group missing".to_owned());
+                }
+                if let Some(noaaa) = choices.iter().find(|choice| choice.name == "noaaa") {
+                    check(
+                        &mut trace,
+                        noaaa.no_aaa,
+                        "noaaa group flag was not exposed",
+                    );
+                }
+
+                let group_field = fields.iter().find(|field| field.name == "group_list");
+                check(
+                    &mut trace,
+                    group_field.is_some_and(|field| {
+                        field.auth_group && field.kind == FormOptionKind::Select
+                    }),
+                    "group_list was not identified as the auth-group selector",
+                );
+                let secondary_user = fields
+                    .iter()
+                    .find(|field| field.name == "secondary_username");
+                let secondary_password = fields
+                    .iter()
+                    .find(|field| field.name == "secondary_password");
+                check(
+                    &mut trace,
+                    secondary_user.is_some_and(|field| field.second_auth),
+                    "secondary username lost its second-auth flag",
+                );
+                match callback_index {
+                    0 => {
+                        check(
+                            &mut trace,
+                            !form.has_active_second_auth()
+                                && secondary_user.is_some_and(|field| field.ignored)
+                                && secondary_password.is_some_and(|field| field.ignored),
+                            "primary-only group did not suppress second auth",
+                        );
+                    }
+                    1 | 4 => {
+                        check(
+                            &mut trace,
+                            form.has_active_second_auth()
+                                && secondary_user.is_some_and(|field| {
+                                    field.ignored
+                                        && field.value.as_deref() == Some("fixed-backup")
+                                })
+                                && secondary_password.is_some_and(|field| !field.ignored),
+                            "fixed secondary username policy was not applied",
+                        );
+                    }
+                    2 => {
+                        check(
+                            &mut trace,
+                            form.has_active_second_auth()
+                                && secondary_user.is_some_and(|field| {
+                                    !field.ignored
+                                        && field.value.as_deref() == Some("suggested-backup")
+                                }),
+                            "editable secondary username policy was not applied",
+                        );
+                    }
+                    3 => {
+                        let all_credentials_ignored = fields
+                            .iter()
+                            .filter(|field| {
+                                matches!(
+                                    field.kind,
+                                    FormOptionKind::Text | FormOptionKind::Password
+                                )
+                            })
+                            .all(|field| field.ignored);
+                        check(
+                            &mut trace,
+                            all_credentials_ignored && !form.has_active_second_auth(),
+                            "noaaa group did not suppress all AAA credential fields",
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+
+                if callback_index < 4 {
+                    let next_group = match callback_index {
+                        0 | 3 => "dual-fixed",
+                        1 => "dual-editable",
+                        2 => "noaaa",
+                        _ => unreachable!(),
+                    };
+                    if let Err(error) = form.set_auth_group(next_group) {
+                        trace.errors.push(error.to_string());
+                        return AuthFormResult::Error;
+                    }
+                    return AuthFormResult::NewGroup;
+                }
+
+                if let Err(error) = form.set_auth_group("dual-fixed") {
+                    trace.errors.push(error.to_string());
+                    return AuthFormResult::Error;
+                }
+                for mut option in form.options() {
+                    let value = match option.name().as_deref() {
+                        Some("username") => Some("primary-user"),
+                        Some("password") => Some("primary-secret"),
+                        Some("secondary_password") => Some("secondary-secret"),
+                        _ => None,
+                    };
+                    if let Some(value) = value {
+                        if let Err(error) = option.set_value(value) {
+                            trace.errors.push(error.to_string());
+                            return AuthFormResult::Error;
+                        }
+                    }
+                }
+                return AuthFormResult::Submit;
+            }
+
+            check(
+                &mut trace,
+                form.is_challenge() && form.has_active_second_auth(),
+                format!("callback {callback_index}: expected active second-auth challenge"),
+            );
+            let values: &[(&str, &str)] = match callback_index {
+                5 => &[("answer", "654321")],
+                6 => &[("whichpin", "1357"), ("verify_pin", "1357")],
+                7 => &[
+                    ("new_password", "new-secondary-secret"),
+                    ("verify_password", "new-secondary-secret"),
+                ],
+                8 => &[("answer", "777777")],
+                _ => {
+                    trace
+                        .errors
+                        .push(format!("unexpected callback {callback_index}"));
+                    return AuthFormResult::Error;
+                }
+            };
+            for mut option in form.options() {
+                if let Some((_, value)) = values
+                    .iter()
+                    .find(|(name, _)| option.name().as_deref() == Some(*name))
+                {
+                    if let Err(error) = option.set_value(value) {
+                        trace.errors.push(error.to_string());
+                        return AuthFormResult::Error;
+                    }
+                }
+            }
+            AuthFormResult::Submit
+        })
+        .build()
+        .expect("build client");
+
+    let authentication = client.obtain_cookie();
+    let requests = server.finish();
+    authentication.expect("complete secondary auth");
+    assert_webvpn_cookie(&client, "e2e-secondary-session");
+    assert_eq!(requests.len(), 10);
+    let trace = trace.lock().expect("form trace lock");
+    assert_eq!(trace.callback_index, 9);
+    assert!(trace.errors.is_empty(), "{:?}", trace.errors);
+}
+
+#[derive(Default)]
+struct TokenTrace {
+    callback_saw_token: bool,
+    lock_calls: usize,
+    persisted_token: Option<String>,
+    errors: Vec<String>,
+}
+
+#[test]
+fn hotp_second_factor_refreshes_and_persists_its_counter_over_tls() {
+    let _openconnect_guard = serialize_openconnect();
+    let server = spawn_server(2, false, |index, body, _| match index {
+        0 => {
+            require(body, r#"type="init""#)?;
+            Ok(auth_response(
+                "main",
+                "hotp-login",
+                r#"<message>HOTP login</message><form method="post">
+                     <input type="text" name="username" label="Username"/>
+                     <input type="password" name="password" label="Password"/>
+                     <input type="password" name="secondary_password" label="HOTP" second-auth="1"/>
+                   </form>"#,
+            ))
+        }
+        1 => {
+            require(body, "<state>hotp-login</state>")?;
+            require(body, "<username>hotp-user</username>")?;
+            require(body, "<password>primary-password</password>")?;
+            require(body, "<secondary_password>287082</secondary_password>")?;
+            Ok(success_response("e2e-hotp-session"))
+        }
+        _ => Err(format!("unexpected request {index}")),
+    })
+    .expect("start TLS server");
+
+    let trace = Arc::new(Mutex::new(TokenTrace::default()));
+    let form_trace = Arc::clone(&trace);
+    let lock_trace = Arc::clone(&trace);
+    let unlock_trace = Arc::clone(&trace);
+    let mut client = Client::builder()
+        .url(&server.url)
+        .certificate_validator(|_| true)
+        .authentication_handler(move |form| {
+            let mut trace = form_trace.lock().expect("token trace lock");
+            for mut option in form.options() {
+                match option.name().as_deref() {
+                    Some("username") => {
+                        if let Err(error) = option.set_value("hotp-user") {
+                            trace.errors.push(error.to_string());
+                            return AuthFormResult::Error;
+                        }
+                    }
+                    Some("password") => {
+                        if let Err(error) = option.set_value("primary-password") {
+                            trace.errors.push(error.to_string());
+                            return AuthFormResult::Error;
+                        }
+                    }
+                    Some("secondary_password") => {
+                        trace.callback_saw_token = option.kind() == FormOptionKind::Token
+                            && option.is_second_auth()
+                            && !option.is_ignored();
+                    }
+                    _ => {}
+                }
+            }
+            AuthFormResult::Submit
+        })
+        .token_storage_handlers(
+            move || {
+                let mut trace = lock_trace.lock().expect("token trace lock");
+                trace.lock_calls += 1;
+                TokenLockResult::Updated(format!("base32:{RFC_4226_SECRET},1"))
+            },
+            move |new_token| {
+                unlock_trace
+                    .lock()
+                    .expect("token trace lock")
+                    .persisted_token = new_token.map(str::to_owned);
+                true
+            },
+        )
+        .build()
+        .expect("build client");
+    client
+        .set_token_mode(
+            TokenMode::Hotp,
+            Some(&format!("base32:{RFC_4226_SECRET},0")),
+        )
+        .expect("configure HOTP");
+
+    client.obtain_cookie().expect("complete HOTP auth");
+    assert_webvpn_cookie(&client, "e2e-hotp-session");
+    assert_eq!(server.finish().len(), 2);
+    let trace = trace.lock().expect("token trace lock");
+    assert!(trace.callback_saw_token);
+    assert_eq!(trace.lock_calls, 1);
+    assert_eq!(
+        trace.persisted_token.as_deref(),
+        Some("base32:GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ,2")
+    );
+    assert!(trace.errors.is_empty(), "{:?}", trace.errors);
+}
+
+#[test]
+fn totp_second_factor_is_generated_over_tls() {
+    let _openconnect_guard = serialize_openconnect();
+    let server = spawn_server(2, false, |index, body, _| match index {
+        0 => Ok(auth_response(
+            "main",
+            "totp-login",
+            r#"<message>TOTP login</message><form method="post">
+                 <input type="text" name="username" label="Username"/>
+                 <input type="password" name="secondary_password" label="TOTP" second-auth="1"/>
+               </form>"#,
+        )),
+        1 => {
+            require(body, "<username>totp-user</username>")?;
+            let token = element_text(body, "secondary_password")
+                .ok_or_else(|| format!("TOTP was not submitted:\n{body}"))?;
+            if token.len() != 6 || !token.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(format!("invalid generated TOTP {token:?}"));
+            }
+            Ok(success_response("e2e-totp-session"))
+        }
+        _ => Err(format!("unexpected request {index}")),
+    })
+    .expect("start TLS server");
+
+    let saw_token = Arc::new(Mutex::new(false));
+    let callback_saw_token = Arc::clone(&saw_token);
+    let saw_dns_override = Arc::new(Mutex::new(false));
+    let callback_saw_dns_override = Arc::clone(&saw_dns_override);
+    let copied_peer_certificate = Arc::new(Mutex::new(false));
+    let callback_copied_peer_certificate = Arc::clone(&copied_peer_certificate);
+    let mobile_url = server
+        .url
+        .replacen("127.0.0.1", "vpn.mobile.example.test", 1);
+    let mut client = Client::builder()
+        .url(mobile_url)
+        .dns_resolver(move |hostname| {
+            if hostname == "vpn.mobile.example.test" {
+                *callback_saw_dns_override.lock().expect("DNS trace lock") = true;
+                DnsResolution::Addresses(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+            } else {
+                DnsResolution::System
+            }
+        })
+        .certificate_validator(move |certificate| {
+            *callback_copied_peer_certificate
+                .lock()
+                .expect("certificate trace lock") = certificate
+                .details
+                .as_ref()
+                .is_some_and(|details| !details.is_empty())
+                && certificate.der.as_ref().is_some_and(|der| !der.is_empty())
+                && !certificate.chain_der.is_empty();
+            true
+        })
+        .authentication_handler(move |form| {
+            for mut option in form.options() {
+                match option.name().as_deref() {
+                    Some("username") if option.set_value("totp-user").is_err() => {
+                        return AuthFormResult::Error;
+                    }
+                    Some("secondary_password") => {
+                        *callback_saw_token.lock().expect("TOTP trace lock") = option.kind()
+                            == FormOptionKind::Token
+                            && option.is_second_auth()
+                            && !option.is_ignored();
+                    }
+                    _ => {}
+                }
+            }
+            AuthFormResult::Submit
+        })
+        .build()
+        .expect("build client");
+    client
+        .set_token_mode(TokenMode::Totp, Some(&format!("base32:{RFC_4226_SECRET}")))
+        .expect("configure TOTP");
+
+    client.obtain_cookie().expect("complete TOTP auth");
+    assert_webvpn_cookie(&client, "e2e-totp-session");
+    assert_eq!(server.finish().len(), 2);
+    assert!(*saw_token.lock().expect("TOTP trace lock"));
+    assert!(*saw_dns_override.lock().expect("DNS trace lock"));
+    assert!(*copied_peer_certificate
+        .lock()
+        .expect("certificate trace lock"));
+}
+
+#[test]
+fn secondary_client_certificate_completes_multiple_certificate_auth() {
+    let _openconnect_guard = serialize_openconnect();
+    let certificates = TestCertificateFiles::create().expect("materialize client certificates");
+    let server = spawn_server(2, true, |index, body, has_peer_certificate| {
+        match index {
+            0 => {
+                require(body, r#"type="init""#)?;
+                if !has_peer_certificate {
+                    return Err("primary TLS client certificate was not sent".to_owned());
+                }
+                Ok(HttpResponse {
+                    body: r#"<?xml version="1.0" encoding="UTF-8"?>
+<config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
+  <multiple-client-cert-request><hash-algorithm>sha256</hash-algorithm></multiple-client-cert-request>
+  <cert-authenticated/>
+</config-auth>"#
+                        .to_owned(),
+                })
+            }
+            1 => {
+                if !has_peer_certificate {
+                    return Err("primary TLS client certificate was lost".to_owned());
+                }
+                require(body, r#"type="auth-reply""#)?;
+                require(body, r#"client-cert-chain cert-store="1M""#)?;
+                require(body, r"client-cert-sent-via-protocol")?;
+                require(body, r#"client-cert-chain cert-store="1U""#)?;
+                require(body, r#"client-cert cert-format="pkcs7""#)?;
+                require(
+                    body,
+                    r#"client-cert-auth-signature hash-algorithm-chosen="sha256""#,
+                )?;
+                Ok(success_response("e2e-multicert-session"))
+            }
+            _ => Err(format!("unexpected request {index}")),
+        }
+    })
+    .expect("start TLS server");
+
+    let mut client = Client::builder()
+        .url(&server.url)
+        .certificate_validator(|_| true)
+        .build()
+        .expect("build client");
+    client
+        .set_client_certificate(
+            certificates.path("primary-cert.pem").to_string_lossy(),
+            certificates.path("primary-key.pem").to_string_lossy(),
+        )
+        .expect("configure primary client certificate");
+    client
+        .set_secondary_client_certificate(
+            certificates.path("secondary-cert.pem").to_string_lossy(),
+            certificates.path("secondary-key.pem").to_string_lossy(),
+        )
+        .expect("configure secondary client certificate");
+
+    client
+        .obtain_cookie()
+        .expect("complete multiple-certificate authentication");
+    assert_webvpn_cookie(&client, "e2e-multicert-session");
+    assert_eq!(server.finish().len(), 2);
+}

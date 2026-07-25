@@ -1,0 +1,11 @@
+FROM debian:trixie-slim
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends wine64 \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV WINEARCH=win64 \
+    WINEDEBUG=-all \
+    WINEPREFIX=/tmp/anyconnect-wine
+
+ENTRYPOINT ["/usr/lib/wine/wine64"]

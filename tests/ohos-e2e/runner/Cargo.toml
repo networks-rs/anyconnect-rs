@@ -1,0 +1,18 @@
+[package]
+name = "anyconnect-ohos-e2e-runner"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["vendored-openssl"]
+vendored-openssl = ["anyconnect/vendored-openssl"]
+
+[dependencies]
+anyconnect = { path = "../../../crates/anyconnect" }
+
+[workspace]

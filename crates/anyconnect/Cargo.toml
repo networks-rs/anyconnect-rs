@@ -1,0 +1,25 @@
+[package]
+name = "anyconnect"
+description = "Safe source-built Rust bindings for the AnyConnect-compatible OpenConnect client"
+documentation = "https://docs.rs/anyconnect"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["static"]
+static = ["anyconnect-sys/static"]
+vendored-openssl = ["anyconnect-sys/vendored-openssl"]
+
+[dependencies]
+anyconnect-sys = { path = "../anyconnect-sys", version = "0.1.0", default-features = false }
+libc = "0.2"
+
+[dev-dependencies]
+openssl = "0.10"
+
+[lints]
+workspace = true

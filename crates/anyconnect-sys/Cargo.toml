@@ -1,0 +1,42 @@
+[package]
+name = "anyconnect-sys"
+description = "Raw source-built bindings to the OpenConnect AnyConnect-compatible C API"
+documentation = "https://docs.rs/anyconnect-sys"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license = "LGPL-2.1-only"
+links = "openconnect"
+build = "build.rs"
+include = [
+    "Cargo.toml",
+    "build.rs",
+    "build/**",
+    "src/**",
+    "SOURCE.md",
+    "build-aux/openconnect-9.20/**",
+    "vendor/openconnect/**",
+    "!vendor/openconnect/.git",
+]
+
+[features]
+default = ["static"]
+# A source build is always used. This feature chooses a static OpenConnect
+# artifact; disabling it builds and links the shared artifact instead.
+static = []
+# Mirrors rust-openssl's source-build option for the TLS dependency.
+vendored-openssl = ["openssl-sys/vendored"]
+
+[dependencies]
+libc = "0.2"
+openssl-sys = "0.9.117"
+
+[build-dependencies]
+bindgen = "0.72"
+cc = "1"
+pkg-config = "0.3"
+
+[lints]
+workspace = true

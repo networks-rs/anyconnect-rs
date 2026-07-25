@@ -1,0 +1,14 @@
+[package]
+name = "anyconnect-windows-smoke"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+anyconnect = { path = "../../../../crates/anyconnect", default-features = false, features = ["vendored-openssl"] }
+
+[features]
+static = ["anyconnect/static"]
+
+[workspace]
