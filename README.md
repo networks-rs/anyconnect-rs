@@ -31,6 +31,11 @@ The source build needs a C compiler, POSIX shell, `make`, `pkg-config`, libxml2
 headers and zlib headers. OpenSSL is discovered through `openssl-sys` using the
 same environment variables as `rust-openssl`.
 
+OpenSSL is confined to `anyconnect-sys`: OpenConnect 9.20 implements its native
+TLS/DTLS transport with the OpenSSL C ABI. The safe Rust layer does not use the
+`openssl` crate. Its TLS integration tests use Rustls and generate test
+certificates with `rcgen`.
+
 On common platforms:
 
 ```text
@@ -213,7 +218,9 @@ use a `CommandHandle` to send cancel, pause, detach, or statistics commands.
 The safe wrapper exposes the non-UI controls needed by Android, iOS, and
 OpenHarmony VPN services:
 
-- application-provided synchronous DNS with per-host system fallback;
+- a `DnsResolver` trait for platform resolvers and a Hickory-based Rust DNS
+  backend, with system fallback only when the application explicitly requests
+  it;
 - socket protection, caller-owned TUN descriptors, requested MTU, DPD, PFS,
   TOS propagation, and connection reset;
 - mobile platform/device metadata, exact User-Agent, client version, SNI,
@@ -253,6 +260,30 @@ client.set_requested_mtu(Some(1280))?;
 
 # Ok::<(), anyconnect::Error>(())
 ```
+
+The default `rust-dns` feature exposes `HickoryDnsResolver`. A mobile service
+can construct it from DNS servers supplied by the active network:
+
+```rust,no_run
+use std::net::{IpAddr, Ipv4Addr};
+
+use anyconnect::{Client, HickoryDnsResolver};
+
+let resolver = HickoryDnsResolver::from_nameservers(
+    &[IpAddr::V4(Ipv4Addr::new(192, 0, 2, 53))],
+    53,
+)?;
+let client = Client::builder()
+    .url("https://vpn.corp.example")
+    .dns_resolver_backend(resolver)
+    .build()?;
+
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+When the VPN platform must protect resolver sockets itself, implement
+`DnsResolver` with the platform network API or keep using the closure form.
+This avoids sending bootstrap DNS into the tunnel being established.
 
 `build_capabilities()` distinguishes protocol-advertised authentication
 features from optional token and hardware-key backends compiled into the
@@ -304,10 +335,11 @@ native backends return a normal `Error::Native`. Multiple-certificate
 authentication is configured with `set_secondary_client_certificate()` and,
 for encrypted keys, `set_secondary_key_password()`.
 
-The `second_auth_e2e` integration suite starts an in-process TLS AnyConnect
-server. It checks group switching and suppression policies, all password
-challenge mappings, TOTP generation, deterministic HOTP generation and
-counter persistence, and the signed second-client-certificate exchange:
+The `second_auth_e2e` integration suite starts an in-process Rustls AnyConnect
+server and generates its X.509 material with `rcgen`. It checks group switching
+and suppression policies, all password challenge mappings, TOTP generation,
+deterministic HOTP generation and counter persistence, and the signed
+second-client-certificate exchange:
 
 ```text
 cargo test -p anyconnect --test second_auth_e2e

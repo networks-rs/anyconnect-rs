@@ -20,7 +20,7 @@ use crate::{
 };
 
 #[cfg(unix)]
-use crate::DnsResolution;
+use crate::{DnsResolution, DnsResolver};
 
 type CertificateHandler = dyn FnMut(&CertificateError) -> bool + Send + 'static;
 type FormHandler = dyn for<'form> FnMut(&mut AuthForm<'form>) -> AuthFormResult + Send + 'static;
@@ -32,7 +32,7 @@ type EventHandler = dyn FnMut() + Send + 'static;
 type TokenLockHandler = dyn FnMut() -> TokenLockResult + Send + 'static;
 type TokenUnlockHandler = dyn for<'token> FnMut(Option<&'token str>) -> bool + Send + 'static;
 #[cfg(unix)]
-type ResolverHandler = dyn FnMut(&str) -> DnsResolution + Send + 'static;
+type ResolverHandler = dyn DnsResolver;
 
 /// Information supplied when normal server-certificate validation fails.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -243,9 +243,17 @@ impl ClientBuilder {
     #[must_use]
     pub fn dns_resolver(
         mut self,
-        handler: impl FnMut(&str) -> DnsResolution + Send + 'static,
+        resolver: impl for<'hostname> FnMut(&'hostname str) -> DnsResolution + Send + 'static,
     ) -> Self {
-        self.resolver = Some(Box::new(handler));
+        self.resolver = Some(Box::new(resolver));
+        self
+    }
+
+    /// Installs a reusable Rust DNS resolver implementation.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn dns_resolver_backend(mut self, resolver: impl DnsResolver) -> Self {
+        self.resolver = Some(Box::new(resolver));
         self
     }
 
@@ -765,31 +773,18 @@ impl Client {
     ///
     /// `uid` is the user id for the helper process; on Android/OHOS pass `None` to use 0.
     /// `silent` suppresses CSD UI when true.
-    pub fn setup_csd(
-        &mut self,
-        wrapper: impl AsRef<str>,
-        uid: Option<u32>,
-    ) -> Result<()> {
+    pub fn setup_csd(&mut self, wrapper: impl AsRef<str>, uid: Option<u32>) -> Result<()> {
         let wrapper = CString::new(wrapper.as_ref())?;
         let uid = uid.unwrap_or(0) as _;
         // SAFETY: the native object and wrapper path are live for this call.
         let code = unsafe {
-            anyconnect_sys::openconnect_setup_csd(
-                self.raw.as_ptr(),
-                uid,
-                0,
-                wrapper.as_ptr(),
-            )
+            anyconnect_sys::openconnect_setup_csd(self.raw.as_ptr(), uid, 0, wrapper.as_ptr())
         };
         check_zero(code, "setup CSD wrapper")
     }
 
     /// Set an environment variable for the CSD wrapper process.
-    pub fn set_csd_environ(
-        &mut self,
-        name: impl AsRef<str>,
-        value: impl AsRef<str>,
-    ) -> Result<()> {
+    pub fn set_csd_environ(&mut self, name: impl AsRef<str>, value: impl AsRef<str>) -> Result<()> {
         let name = CString::new(name.as_ref())?;
         let value = CString::new(value.as_ref())?;
         // SAFETY: the native object and C strings are live for this call.
@@ -1338,17 +1333,17 @@ unsafe extern "C" fn resolve_hostname(
     let hostname = unsafe { CStr::from_ptr(node) }
         .to_string_lossy()
         .into_owned();
-    let resolution = catch_unwind(AssertUnwindSafe(|| handler(&hostname)));
+    let resolution = catch_unwind(AssertUnwindSafe(|| handler.resolve(&hostname)));
     match resolution {
         Ok(DnsResolution::System) => system(),
         Ok(DnsResolution::NotFound) => libc::EAI_NONAME,
+        Ok(DnsResolution::Failed) | Err(_) => libc::EAI_FAIL,
         Ok(DnsResolution::Addresses(addresses)) if addresses.is_empty() => libc::EAI_NONAME,
         Ok(DnsResolution::Addresses(addresses)) => {
             // SAFETY: arguments retain the same lifetime and allocation rules
             // as the system resolver path above.
             unsafe { resolve_ip_addresses(&addresses, service, hints, result) }
         }
-        Err(_) => libc::EAI_FAIL,
     }
 }
 

@@ -193,6 +193,8 @@ pub enum DnsResolution {
     System,
     /// Report that the hostname does not exist.
     NotFound,
+    /// Report a resolver failure without falling back to the operating system.
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

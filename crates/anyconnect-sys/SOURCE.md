@@ -34,6 +34,12 @@ The build deliberately disables optional system-dependent integrations
 built-in JSON parser and OpenSSL backend are used. libxml2 and zlib remain
 required by upstream.
 
+OpenSSL remains an intentional native boundary: OpenConnect's TLS and DTLS
+implementations call the OpenSSL C ABI directly. `openssl-sys` supplies its
+headers, link metadata, and optional `openssl-src` build; the safe `anyconnect`
+crate uses Hickory for Rust DNS and Rustls/rcgen for its TLS test server rather
+than calling the high-level `openssl` crate.
+
 On Android, `openssl-src` intentionally disables OpenSSL's `FILE *` helpers.
 The two `src/android_openssl_stdio.*` shim files restore the four helpers used
 by OpenConnect in terms of OpenSSL's public BIO API; the pinned OpenConnect

@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{ErrorKind, Read, Write},
-    net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, TcpListener},
     path::PathBuf,
     process,
     sync::{Arc, Mutex, MutexGuard, OnceLock},
@@ -12,20 +12,17 @@ use std::{
 use anyconnect::{
     AuthFormResult, Client, DnsResolution, FormOptionKind, TokenLockResult, TokenMode,
 };
-use openssl::{
-    pkey::PKey,
-    ssl::{SslAcceptor, SslMethod, SslStream, SslVerifyMode},
-    x509::X509,
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedKey, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, generate_simple_self_signed,
+};
+use rustls::{
+    RootCertStore, ServerConfig, ServerConnection, StreamOwned,
+    pki_types::{CertificateDer, PrivatePkcs8KeyDer},
+    server::WebPkiClientVerifier,
 };
 
 const RFC_4226_SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
-const SERVER_CERTIFICATE: &[u8] = include_bytes!("certs/server-cert.pem");
-const SERVER_KEY: &[u8] = include_bytes!("certs/server-key.pem");
-const TEST_CA: &[u8] = include_bytes!("certs/ca.pem");
-const PRIMARY_CERTIFICATE: &[u8] = include_bytes!("certs/user-cert.pem");
-const PRIMARY_KEY: &[u8] = include_bytes!("certs/user-key-pkcs8.pem");
-const SECONDARY_CERTIFICATE: &[u8] = include_bytes!("certs/ec-cert.pem");
-const SECONDARY_KEY: &[u8] = include_bytes!("certs/ec-key-pkcs8.pem");
 
 fn serialize_openconnect() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -54,6 +51,7 @@ impl TestServer {
 
 struct TestCertificateFiles {
     directory: PathBuf,
+    ca_der: CertificateDer<'static>,
 }
 
 impl TestCertificateFiles {
@@ -64,20 +62,66 @@ impl TestCertificateFiles {
             fs::remove_dir_all(&directory).map_err(|error| error.to_string())?;
         }
         fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-        for (name, contents) in [
-            ("primary-cert.pem", PRIMARY_CERTIFICATE),
-            ("primary-key.pem", PRIMARY_KEY),
-            ("secondary-cert.pem", SECONDARY_CERTIFICATE),
-            ("secondary-key.pem", SECONDARY_KEY),
-        ] {
-            fs::write(directory.join(name), contents).map_err(|error| error.to_string())?;
-        }
-        Ok(Self { directory })
+
+        let ca_key = KeyPair::generate().map_err(|error| error.to_string())?;
+        let mut ca_params =
+            CertificateParams::new(Vec::<String>::new()).map_err(|error| error.to_string())?;
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::CrlSign,
+        ];
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "anyconnect-rs test CA");
+        let ca = ca_params
+            .self_signed(&ca_key)
+            .map_err(|error| error.to_string())?;
+        let issuer = Issuer::new(ca_params, ca_key);
+
+        write_client_certificate(&directory, "primary", "primary client", &issuer)?;
+        write_client_certificate(&directory, "secondary", "secondary client", &issuer)?;
+
+        Ok(Self {
+            directory,
+            ca_der: ca.der().clone(),
+        })
     }
 
     fn path(&self, name: &str) -> PathBuf {
         self.directory.join(name)
     }
+}
+
+fn write_client_certificate(
+    directory: &std::path::Path,
+    filename: &str,
+    common_name: &str,
+    issuer: &Issuer<'_, KeyPair>,
+) -> Result<(), String> {
+    let key = KeyPair::generate().map_err(|error| error.to_string())?;
+    let mut distinguished_name = DistinguishedName::new();
+    distinguished_name.push(DnType::CommonName, common_name);
+    let mut params =
+        CertificateParams::new(Vec::<String>::new()).map_err(|error| error.to_string())?;
+    params.distinguished_name = distinguished_name;
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    let certificate = params
+        .signed_by(&key, issuer)
+        .map_err(|error| error.to_string())?;
+
+    fs::write(
+        directory.join(format!("{filename}-cert.pem")),
+        certificate.pem(),
+    )
+    .map_err(|error| error.to_string())?;
+    fs::write(
+        directory.join(format!("{filename}-key.pem")),
+        key.serialize_pem(),
+    )
+    .map_err(|error| error.to_string())
 }
 
 impl Drop for TestCertificateFiles {
@@ -88,7 +132,7 @@ impl Drop for TestCertificateFiles {
 
 fn spawn_server(
     expected_requests: usize,
-    request_client_certificate: bool,
+    client_ca: Option<CertificateDer<'static>>,
     mut handler: impl FnMut(usize, &str, bool) -> Result<HttpResponse, String> + Send + 'static,
 ) -> Result<TestServer, String> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| error.to_string())?;
@@ -97,25 +141,27 @@ fn spawn_server(
         .map_err(|error| error.to_string())?;
     let address = listener.local_addr().map_err(|error| error.to_string())?;
 
-    let mut tls =
-        SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).map_err(|e| e.to_string())?;
-    let server_certificate =
-        X509::from_pem(SERVER_CERTIFICATE).map_err(|error| error.to_string())?;
-    let server_key = PKey::private_key_from_pem(SERVER_KEY).map_err(|error| error.to_string())?;
-    tls.set_certificate(&server_certificate)
-        .map_err(|error| error.to_string())?;
-    tls.set_private_key(&server_key)
-        .map_err(|error| error.to_string())?;
-    tls.check_private_key().map_err(|error| error.to_string())?;
-    if request_client_certificate {
-        let ca = X509::from_pem(TEST_CA).map_err(|error| error.to_string())?;
-        tls.cert_store_mut()
-            .add_cert(ca.clone())
+    let CertifiedKey { cert, signing_key } =
+        generate_simple_self_signed(["localhost".to_owned()]).map_err(|error| error.to_string())?;
+    let server_certificates = vec![cert.der().clone()];
+    let server_key = PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into();
+    let tls = if let Some(client_ca) = client_ca {
+        let mut roots = RootCertStore::empty();
+        roots.add(client_ca).map_err(|error| error.to_string())?;
+        let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
+            .build()
             .map_err(|error| error.to_string())?;
-        tls.add_client_ca(&ca).map_err(|error| error.to_string())?;
-        tls.set_verify_callback(SslVerifyMode::PEER, |_, _| true);
-    }
-    let tls = Arc::new(tls.build());
+        ServerConfig::builder()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(server_certificates, server_key)
+            .map_err(|error| error.to_string())?
+    } else {
+        ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(server_certificates, server_key)
+            .map_err(|error| error.to_string())?
+    };
+    let tls = Arc::new(tls);
 
     let server_thread = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -141,11 +187,19 @@ fn spawn_server(
                 .map_err(|error| error.to_string())?;
             tcp.set_write_timeout(Some(Duration::from_secs(5)))
                 .map_err(|error| error.to_string())?;
-            let mut stream = match tls.accept(tcp) {
-                Ok(stream) => stream,
-                Err(error) => return Err(format!("TLS accept failed: {error}")),
-            };
-            let has_peer_certificate = stream.ssl().peer_certificate().is_some();
+            let connection = ServerConnection::new(Arc::clone(&tls))
+                .map_err(|error| format!("TLS connection failed: {error}"))?;
+            let mut stream = StreamOwned::new(connection, tcp);
+            while stream.conn.is_handshaking() {
+                stream
+                    .conn
+                    .complete_io(&mut stream.sock)
+                    .map_err(|error| format!("TLS accept failed: {error}"))?;
+            }
+            let has_peer_certificate = stream
+                .conn
+                .peer_certificates()
+                .is_some_and(|certificates| !certificates.is_empty());
             let mut buffered = Vec::new();
             while requests.len() < expected_requests {
                 let body = match read_request(&mut stream, &mut buffered) {
@@ -179,10 +233,7 @@ fn spawn_server(
     })
 }
 
-fn read_request(
-    stream: &mut SslStream<TcpStream>,
-    buffered: &mut Vec<u8>,
-) -> std::io::Result<Option<String>> {
+fn read_request(stream: &mut impl Read, buffered: &mut Vec<u8>) -> std::io::Result<Option<String>> {
     loop {
         if let Some(header_end) = find_bytes(buffered, b"\r\n\r\n") {
             let body_start = header_end + 4;
@@ -220,7 +271,7 @@ fn read_request(
     }
 }
 
-fn write_response(stream: &mut SslStream<TcpStream>, body: &str) -> std::io::Result<()> {
+fn write_response(stream: &mut impl Write, body: &str) -> std::io::Result<()> {
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
@@ -341,7 +392,7 @@ fn check(trace: &mut FormTrace, condition: bool, message: impl Into<String>) {
 #[allow(clippy::too_many_lines)]
 fn group_policies_and_all_password_challenges_complete_over_tls() {
     let _openconnect_guard = serialize_openconnect();
-    let server = spawn_server(10, false, |index, body, _| {
+    let server = spawn_server(10, None, |index, body, _| {
         match index {
             0 => {
                 require(body, r#"type="init""#)?;
@@ -682,7 +733,7 @@ struct TokenTrace {
 #[test]
 fn hotp_second_factor_refreshes_and_persists_its_counter_over_tls() {
     let _openconnect_guard = serialize_openconnect();
-    let server = spawn_server(2, false, |index, body, _| match index {
+    let server = spawn_server(2, None, |index, body, _| match index {
         0 => {
             require(body, r#"type="init""#)?;
             Ok(auth_response(
@@ -778,7 +829,7 @@ fn hotp_second_factor_refreshes_and_persists_its_counter_over_tls() {
 #[test]
 fn totp_second_factor_is_generated_over_tls() {
     let _openconnect_guard = serialize_openconnect();
-    let server = spawn_server(2, false, |index, body, _| match index {
+    let server = spawn_server(2, None, |index, body, _| match index {
         0 => Ok(auth_response(
             "main",
             "totp-login",
@@ -858,17 +909,21 @@ fn totp_second_factor_is_generated_over_tls() {
     assert_eq!(server.finish().len(), 2);
     assert!(*saw_token.lock().expect("TOTP trace lock"));
     assert!(*saw_dns_override.lock().expect("DNS trace lock"));
-    assert!(*copied_peer_certificate
-        .lock()
-        .expect("certificate trace lock"));
+    assert!(
+        *copied_peer_certificate
+            .lock()
+            .expect("certificate trace lock")
+    );
 }
 
 #[test]
 fn secondary_client_certificate_completes_multiple_certificate_auth() {
     let _openconnect_guard = serialize_openconnect();
     let certificates = TestCertificateFiles::create().expect("materialize client certificates");
-    let server = spawn_server(2, true, |index, body, has_peer_certificate| {
-        match index {
+    let server = spawn_server(
+        2,
+        Some(certificates.ca_der.clone()),
+        |index, body, has_peer_certificate| match index {
             0 => {
                 require(body, r#"type="init""#)?;
                 if !has_peer_certificate {
@@ -899,8 +954,8 @@ fn secondary_client_certificate_completes_multiple_certificate_auth() {
                 Ok(success_response("e2e-multicert-session"))
             }
             _ => Err(format!("unexpected request {index}")),
-        }
-    })
+        },
+    )
     .expect("start TLS server");
 
     let mut client = Client::builder()

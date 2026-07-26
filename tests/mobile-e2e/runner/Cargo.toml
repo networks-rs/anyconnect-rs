@@ -9,7 +9,7 @@ publish = false
 crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
-anyconnect = { path = "../../../crates/anyconnect", default-features = false, features = ["vendored-openssl"] }
+anyconnect = { path = "../../../crates/anyconnect", default-features = false, features = ["rust-dns", "vendored-openssl"] }
 
 [features]
 static = ["anyconnect/static"]

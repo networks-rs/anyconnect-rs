@@ -10,16 +10,23 @@ repository.workspace = true
 license = "MIT OR Apache-2.0"
 
 [features]
-default = ["static"]
+default = ["static", "rust-dns"]
 static = ["anyconnect-sys/static"]
 vendored-openssl = ["anyconnect-sys/vendored-openssl"]
+rust-dns = ["dep:hickory-resolver", "dep:tokio"]
 
 [dependencies]
 anyconnect-sys = { path = "../anyconnect-sys", version = "0.1.0", default-features = false }
 libc = "0.2"
 
+[target.'cfg(unix)'.dependencies]
+hickory-resolver = { version = "0.25.2", optional = true }
+tokio = { version = "1", features = ["net", "rt", "time"], optional = true }
+
 [dev-dependencies]
-openssl = "0.10"
+rcgen = "=0.14.7"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+time = "=0.3.45"
 
 [lints]
 workspace = true

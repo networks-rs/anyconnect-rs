@@ -8,6 +8,8 @@
 #![allow(clippy::doc_markdown)]
 
 mod client;
+#[cfg(unix)]
+mod dns;
 mod error;
 mod form;
 mod types;
@@ -17,6 +19,10 @@ pub use client::CommandHandle;
 pub use client::{
     CertificateError, Client, ClientBuilder, Command, ConfigWriteResult, TokenLockResult,
 };
+#[cfg(unix)]
+pub use dns::DnsResolver;
+#[cfg(all(unix, feature = "rust-dns"))]
+pub use dns::{DnsResolverError, HickoryDnsResolver};
 pub use error::{Error, Result};
 pub use form::{AuthForm, AuthFormResult, Choice, FormOption, FormOptionFlags, FormOptionKind};
 #[cfg(unix)]
