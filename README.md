@@ -1,42 +1,78 @@
 # anyconnect-rs
 
-Safe Rust bindings for the Cisco AnyConnect-compatible protocol implemented by
-[OpenConnect](https://www.infradead.org/openconnect/).
+Safe, source-built Rust bindings for the VPN protocols implemented by
+[OpenConnect](https://www.infradead.org/openconnect/), with Cisco
+AnyConnect/ocserv selected by default.
 
-This workspace follows the conventional split used by `rust-openssl`:
+The project targets service and library integrations rather than providing a
+VPN user interface. It exposes authentication forms, connection lifecycle,
+TUN/socket integration, mobile metadata, DNS control, secondary
+authentication, and runtime protocol/capability discovery.
 
-- `anyconnect-sys` generates raw FFI declarations from the pinned upstream
-  `openconnect.h` and compiles the matching OpenConnect source tree.
-- `anyconnect` owns the native context, keeps callback state alive, contains
-  callback panics at the FFI boundary, and copies borrowed native data into
-  Rust-owned values.
+No Cisco proprietary source is included. The native implementation is the
+official LGPL-2.1-only OpenConnect 9.20 source.
 
-No Cisco proprietary client source is included. `vendor/openconnect` is pinned
-to the official LGPL-2.1 OpenConnect 9.20 tag and implements its `anyconnect`
-protocol backend.
+## Workspace layout
 
-## Build
+| Crate | Purpose |
+| --- | --- |
+| `anyconnect-sys` | Generates FFI declarations from the pinned `openconnect.h` and compiles the matching OpenConnect source. |
+| `anyconnect` | Owns native state, contains callback panics at the FFI boundary, and exposes Rust-owned safe types. |
 
-When building from a Git checkout, initialize the pinned OpenConnect source:
+The native and safe layers are built from one source revision, preventing a
+generated-binding/native-library version mismatch.
+
+### Rust and native dependency boundaries
+
+- Rust 1.85 is the minimum supported Rust version.
+- DNS can be supplied through the `DnsResolver` trait. The default `rust-dns`
+  feature provides a Hickory DNS backend.
+- The safe crate does not depend on the high-level `openssl` crate.
+- OpenConnect 9.20 still implements its TLS and DTLS transports against the
+  OpenSSL C ABI, so `openssl-sys` remains an intentional dependency of
+  `anyconnect-sys`.
+- TLS integration tests use Rustls and generate their certificates with
+  `rcgen`.
+
+Replacing the native OpenSSL boundary with Rustls would require a new
+OpenConnect transport implementation; it is not a dependency substitution.
+
+## Supported VPN protocols
+
+The pinned source exposes these public protocol backends:
+
+| Name passed to `ClientBuilder::protocol` | Compatible service |
+| --- | --- |
+| `anyconnect` | Cisco AnyConnect SSL VPN and ocserv |
+| `nc` | Juniper Network Connect |
+| `gp` | Palo Alto Networks GlobalProtect |
+| `pulse` | Pulse Connect Secure |
+| `f5` | F5 BIG-IP SSL VPN |
+| `fortinet` | FortiGate SSL VPN |
+| `array` | Array Networks SSL VPN |
+
+Use `supported_protocols()` instead of hard-coding this list when presenting
+runtime choices:
 
 ```text
-git submodule update --init --recursive
-./scripts/verify-openconnect-source.sh
+cargo run -p anyconnect --example protocols
 ```
 
-Cargo registry packages already contain a flattened source snapshot, so
-crates.io users do not need Git or submodule initialization.
+The safe API and source build cover every backend above. The local TLS E2E
+suite concentrates on the AnyConnect authentication protocol; interoperability
+with a particular vendor appliance still needs validation against that
+appliance and firmware version.
 
-The source build needs a C compiler, POSIX shell, `make`, `pkg-config`, libxml2
-headers and zlib headers. OpenSSL is discovered through `openssl-sys` using the
-same environment variables as `rust-openssl`.
+## Quick start
 
-OpenSSL is confined to `anyconnect-sys`: OpenConnect 9.20 implements its native
-TLS/DTLS transport with the OpenSSL C ABI. The safe Rust layer does not use the
-`openssl` crate. Its TLS integration tests use Rustls and generate test
-certificates with `rcgen`.
+Add the safe crate:
 
-On common platforms:
+```toml
+[dependencies]
+anyconnect = "0.1"
+```
+
+Install native build requirements:
 
 ```text
 # Debian/Ubuntu
@@ -46,136 +82,7 @@ apt install build-essential pkg-config libxml2-dev zlib1g-dev libssl-dev
 brew install pkgconf openssl@3
 ```
 
-To compile OpenSSL from its vendored source as well:
-
-```text
-cargo build --features vendored-openssl
-```
-
-OpenConnect is linked statically by default. Disable default features to build
-its shared library instead. Native dependency prefixes can be overridden with
-`ANYCONNECT_LIBXML2_DIR`, `ANYCONNECT_ZLIB_DIR`, and
-`ANYCONNECT_OPENSSL_DIR`. Each variable also accepts Cargo's target-prefixed
-form, such as `AARCH64_UNKNOWN_LINUX_GNU_ANYCONNECT_LIBXML2_DIR`.
-
-`ANYCONNECT_SOURCE_DIR` selects another compatible OpenConnect source tree,
-`ANYCONNECT_LIB_DIR` selects an already-built native artifact, and
-`ANYCONNECT_SYS_NO_LINK=1` generates/checks the raw API without linking.
-
-## Supported targets
-
-The source-build matrix follows the architectures supported by the local
-`cronet-rs` workspace:
-
-| Platform | Architectures | Rust targets |
-| --- | --- | --- |
-| Linux | x86-64, ARM64 | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` |
-| macOS | x86-64, Apple Silicon | `x86_64-apple-darwin`, `aarch64-apple-darwin` |
-| Android | x86, x86-64, ARMv7, ARM64 | `i686-linux-android`, `x86_64-linux-android`, `armv7-linux-androideabi`, `aarch64-linux-android` |
-| iOS | x86-64 Simulator, ARM64 Simulator/device | `x86_64-apple-ios`, `aarch64-apple-ios-sim`, `aarch64-apple-ios` |
-| Windows | x86-64, ARM64 | `x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm` |
-| OpenHarmony | ARMv7, ARM64, x86-64 | `armv7-unknown-linux-ohos`, `aarch64-unknown-linux-ohos`, `x86_64-unknown-linux-ohos` |
-
-OpenConnect's upstream Windows source build uses Autoconf and MinGW rather
-than MSVC. The Windows row therefore matches cronet-rs's x86-64 and ARM64
-architecture coverage with Rust's GNU/gnullvm ABIs, not its MSVC target
-triples.
-
-The checked-in verification entry points are:
-
-```text
-./scripts/verify-openconnect-source.sh
-./scripts/verify-docker-linux.sh
-./scripts/verify-android.sh
-./scripts/verify-ios.sh
-./scripts/verify-windows.sh
-./scripts/verify-ohos.sh
-./scripts/verify-ohos-qemu.sh
-```
-
-Both OpenConnect linkage modes are exercised. Android produces all four ABI
-packages and supports device/emulator runtime checks through
-`tests/mobile-e2e/android/run.sh`; iOS builds all three targets and runs the
-ARM64 Simulator harness. Linux and Windows execute their safe-API smoke suites
-under architecture-matched Docker containers.
-
-## Windows
-
-Windows cross-builds require Zig, `cargo-zigbuild`, CMake, Ninja, LLVM tools,
-LLD, and Docker. Run the complete x86-64 and ARM64 build/runtime matrix with:
-
-```text
-cargo install cargo-zigbuild
-./scripts/verify-windows.sh
-```
-
-The script builds zlib 1.3.2 and libxml2 2.15.3 from pinned upstream source.
-For ARM64 it also builds OpenSSL 3.6.3 from the exact checksummed
-`openssl-src` crate used by rust-openssl, because that crate does not currently
-map the `aarch64-pc-windows-gnullvm` Rust target to OpenSSL's supported
-`mingwarm64` configuration. It then builds vendored OpenConnect 9.20 in static
-and DLL modes, validates the PE machine type and import tables, and runs each
-program in an architecture-matched Debian Trixie/Wine 10 container.
-
-Static packages contain no OpenConnect, OpenSSL, libxml2, or zlib DLL
-dependency. Dynamic packages contain `libopenconnect-0.dll`; OpenSSL, libxml2,
-and zlib remain statically closed inside that DLL. Verified artifacts and the
-OpenConnect LGPL license are written to `target/windows-packages`.
-
-Set `ANYCONNECT_WINDOWS_SKIP_DOCKER=1` for build and PE auditing only, or
-`ANYCONNECT_WINDOWS_TARGETS` to select one target.
-
-## OpenHarmony / OHOS
-
-The source build and safe wrapper support the three Rust targets exposed by
-the OpenHarmony Native SDK:
-
-- `armv7-unknown-linux-ohos` (`armeabi-v7a`)
-- `aarch64-unknown-linux-ohos` (`arm64-v8a`)
-- `x86_64-unknown-linux-ohos` (`x86_64`)
-
-Set the Native SDK root, then build and audit all three packages:
-
-```text
-export OHOS_SDK_NATIVE=/path/to/sdk/default/openharmony/native
-./scripts/verify-ohos.sh
-```
-
-The script builds a pinned static libxml2 dependency, uses vendored OpenSSL,
-generates bindings against the target sysroot, and compiles the vendored
-OpenConnect source. The resulting archives and HAP libraries are written to
-`target/ohos-packages`. OpenSSL, libxml2, and OpenConnect are inside the runner;
-zlib is deliberately not bundled. The final OHOS shared object has
-`DT_NEEDED: libz.so` and resolves the zlib supplied by the operating system.
-
-To validate the native library inside the OHOS application linker namespace,
-run the HAP harness on a connected device or emulator:
-
-```text
-export HVIGORW=/path/to/DevEco-Studio/Contents/tools/hvigor/bin/hvigorw
-export NODE_HOME=/path/to/DevEco-Studio/Contents/tools/node
-./tests/ohos-e2e/run.sh
-```
-
-`OHOS_E2E_TARGET` selects the HAP ABI and defaults to AArch64. The harness does
-not package `libz.so`, so a `PASS` also verifies that the system library is
-visible to the application.
-
-For full-system QEMU validation, place the `armv7a_virt`, `arm64_virt`, and
-`x86_64_virt` OpenHarmony packages in one directory and run:
-
-```text
-export OHOS_QEMU_PACKAGES_DIR=/path/to/qemu/packages
-./scripts/verify-ohos-qemu.sh
-```
-
-The QEMU script boots each architecture in snapshot mode on a private HDC
-port and runs the raw-link smoke test, safe-client smoke test, and the complete
-local-TLS secondary-authentication E2E suite. The test package still depends
-only on the system `libz.so` and `libc.so`. Set `OHOS_QEMU_SKIP_BUILD=1` to
-reuse existing packages.
-
-## Usage
+Create and authenticate a client:
 
 ```rust,no_run
 use anyconnect::{AuthFormResult, Client, FormOptionKind};
@@ -198,8 +105,8 @@ let mut client = Client::builder()
         }
         AuthFormResult::Submit
     })
-    // Production applications should validate normally or compare a
-    // previously pinned fingerprint here. The default rejects TLS errors.
+    // The default certificate callback rejects validation failures.
+    // A production override should use normal trust validation or pinning.
     .build()?;
 
 client.obtain_cookie()?;
@@ -210,59 +117,104 @@ println!("assigned address: {:?}", network.address);
 # Ok::<(), anyconnect::Error>(())
 ```
 
-OpenConnect's main loop is blocking. Move `Client` to a dedicated thread and
-use a `CommandHandle` to send cancel, pause, detach, or statistics commands.
+OpenConnect's connection loop is blocking. Move `Client` to a dedicated thread
+and use `CommandHandle` to send cancel, pause, detach, or statistics commands.
 
-### Mobile integration
+## Build configuration
 
-The safe wrapper exposes the non-UI controls needed by Android, iOS, and
-OpenHarmony VPN services:
+### Cargo features
 
-- a `DnsResolver` trait for platform resolvers and a Hickory-based Rust DNS
-  backend, with system fallback only when the application explicitly requests
-  it;
-- socket protection, caller-owned TUN descriptors, requested MTU, DPD, PFS,
-  TOS propagation, and connection reset;
-- mobile platform/device metadata, exact User-Agent, client version, SNI,
-  hostname, local-name, and protocol URL-path overrides;
-- authentication expiration, idle timeout, interface name, negotiated
-  compression, and native build-capability queries;
-- copied peer-certificate details, DER, and certificate-chain DER inside the
-  validation callback;
-- XML profile hash caching, XML POST compatibility, certificate-expiry warning,
-  and native log-level selection.
+| Feature | Default | Effect |
+| --- | --- | --- |
+| `static` | Yes | Builds and links OpenConnect statically. |
+| `rust-dns` | Yes | Exposes the Hickory-based `HickoryDnsResolver` on Unix targets. |
+| `vendored-openssl` | No | Builds OpenSSL through `openssl-src` instead of discovering a system installation. |
 
-For example, an application DNS resolver can keep private VPN names out of the
-normal resolver while preserving operating-system behavior for proxy hosts:
+Common build modes:
 
-```rust,no_run
-use std::net::{IpAddr, Ipv4Addr};
+```text
+# Static OpenConnect, system OpenSSL, Rust DNS
+cargo build
 
-use anyconnect::{Client, DnsResolution};
+# Static OpenConnect and source-built OpenSSL
+cargo build --features vendored-openssl
 
-let mut client = Client::builder()
-    .url("https://vpn.corp.example")
-    .dns_resolver(|hostname| {
-        if hostname == "vpn.corp.example" {
-            DnsResolution::Addresses(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 10))])
-        } else {
-            DnsResolution::System
-        }
-    })
-    .protect_socket_handler(|fd| {
-        // Ask the mobile VPN service to keep this socket outside the tunnel.
-        let _ = fd;
-    })
-    .build()?;
-
-client.set_mobile_info("OpenHarmony 6", "phone", "app-scoped-device-id")?;
-client.set_requested_mtu(Some(1280))?;
-
-# Ok::<(), anyconnect::Error>(())
+# Shared OpenConnect while retaining Rust DNS
+cargo build --no-default-features --features rust-dns
 ```
 
-The default `rust-dns` feature exposes `HickoryDnsResolver`. A mobile service
-can construct it from DNS servers supplied by the active network:
+Disabling all default features also disables `rust-dns`. Application-provided
+`DnsResolver` closures remain part of the safe Unix API and do not require the
+Hickory feature.
+
+### Source and dependency discovery
+
+The pinned OpenConnect tree is stored at
+`crates/anyconnect-sys/vendor/openconnect`. Generated Autoconf release files
+that are absent from the upstream Git tag are stored separately in
+`crates/anyconnect-sys/build-aux/openconnect-9.20`. The build combines both
+inputs under `OUT_DIR`; it does not modify the checked-in source.
+
+The source is pinned to OpenConnect 9.20 commit
+`8ae87c089bac597d9e09902bbedd03e0c45d8269`; provenance and release checksums
+are recorded in `crates/anyconnect-sys/SOURCE.md`.
+
+Cargo packages produced by this workspace contain both source inputs, so
+consumers do not need Git, Autoconf, Automake, or Libtool.
+
+The source build requires a C compiler, POSIX shell, `make`, `pkg-config`,
+libxml2, zlib, and OpenSSL. Discovery can be overridden with:
+
+| Variable | Purpose |
+| --- | --- |
+| `ANYCONNECT_LIBXML2_DIR` | libxml2 prefix |
+| `ANYCONNECT_ZLIB_DIR` | zlib prefix |
+| `ANYCONNECT_OPENSSL_DIR` | OpenSSL prefix |
+| `ANYCONNECT_SOURCE_DIR` | compatible OpenConnect source tree |
+| `ANYCONNECT_LIB_DIR` | already-built OpenConnect library directory |
+| `ANYCONNECT_SYS_NO_LINK=1` | generate and check bindings without native linking |
+
+Dependency-prefix variables also accept Cargo's target-prefixed form, for
+example `AARCH64_UNKNOWN_LINUX_GNU_ANYCONNECT_LIBXML2_DIR`.
+
+## Supported targets
+
+The source-build matrix follows the platform and architecture coverage used by
+the local `cronet-rs` workspace:
+
+| Platform | Architectures | Rust targets |
+| --- | --- | --- |
+| Linux | x86-64, ARM64 | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` |
+| macOS | x86-64, Apple Silicon | `x86_64-apple-darwin`, `aarch64-apple-darwin` |
+| Android | x86, x86-64, ARMv7, ARM64 | `i686-linux-android`, `x86_64-linux-android`, `armv7-linux-androideabi`, `aarch64-linux-android` |
+| iOS | x86-64 Simulator, ARM64 Simulator/device | `x86_64-apple-ios`, `aarch64-apple-ios-sim`, `aarch64-apple-ios` |
+| Windows | x86-64, ARM64 | `x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm` |
+| OpenHarmony | ARMv7, ARM64, x86-64 | `armv7-unknown-linux-ohos`, `aarch64-unknown-linux-ohos`, `x86_64-unknown-linux-ohos` |
+
+OpenConnect's Windows build uses Autoconf and MinGW, not MSVC. Windows support
+therefore uses Rust's GNU/gnullvm targets.
+
+## Mobile integration
+
+The safe API exposes the non-UI controls required by Android, iOS, and
+OpenHarmony VPN services:
+
+- caller-owned TUN descriptors and TUN setup callbacks;
+- socket protection callbacks;
+- Rust or platform-provided DNS;
+- requested MTU, DPD, PFS, TOS propagation, IPv6/DTLS controls, and connection
+  reset;
+- platform version, device type/identifier, exact User-Agent, client version,
+  SNI, hostname, local name, and URL-path overrides;
+- authentication expiry, idle timeout, interface name, compression, and
+  traffic statistics;
+- copied peer-certificate details, certificate DER, and certificate-chain DER;
+- XML profile hash caching, XML POST compatibility, log level, and certificate
+  expiry warning controls.
+
+### DNS
+
+For mobile services, prefer DNS servers supplied by the active network:
 
 ```rust,no_run
 use std::net::{IpAddr, Ipv4Addr};
@@ -281,32 +233,50 @@ let client = Client::builder()
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-When the VPN platform must protect resolver sockets itself, implement
-`DnsResolver` with the platform network API or keep using the closure form.
-This avoids sending bootstrap DNS into the tunnel being established.
+Hickory performs DNS protocol handling and caching in Rust. NXDOMAIN/NODATA
+returns `DnsResolution::NotFound`; transport and server failures return
+`DnsResolution::Failed`. It never silently falls back to the system resolver.
 
-`build_capabilities()` distinguishes protocol-advertised authentication
-features from optional token and hardware-key backends compiled into the
-native artifact. CSD/HostScan and embedded WebView orchestration are
-deliberately not exposed by this non-UI API.
+System fallback is available only when an application resolver explicitly
+returns `DnsResolution::System`:
 
-### Secondary authentication
+```rust,no_run
+use std::net::{IpAddr, Ipv4Addr};
 
-Authentication callbacks expose the complete OpenConnect second-auth state:
+use anyconnect::{Client, DnsResolution};
 
-- `FormOption::is_second_auth()` distinguishes fields belonging to the second
-  authentication service.
-- `is_ignored()` reflects the selected group's `second-auth`, `noaaa`, and
-  fixed/editable `secondary_username` policy. Applications should not prompt
-  for ignored fields.
-- `auth_group_choices()` exposes group override labels, authentication type,
-  secondary username policy, and `noaaa`. Call `set_auth_group()` to write the
-  protocol value; return `NewGroup` if the server must refresh the form.
-- `is_challenge()` and normal option names cover OTP (`answer`), PIN
-  (`whichpin`/`verify_pin`), password change
-  (`new_password`/`verify_password`), and next-token rounds.
+let client = Client::builder()
+    .dns_resolver(|hostname| {
+        if hostname == "vpn.corp.example" {
+            DnsResolution::Addresses(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 10))])
+        } else {
+            DnsResolution::System
+        }
+    })
+    .build()?;
 
-OATH codes can be generated inside OpenConnect:
+# Ok::<(), anyconnect::Error>(())
+```
+
+When resolver sockets must be associated with or excluded from a specific
+mobile network, implement `DnsResolver` using the platform networking API.
+
+## Authentication and secondary authentication
+
+Authentication is driven by `AuthForm` callbacks. The safe form types expose:
+
+- group selection and refreshed forms;
+- ignored/active secondary-authentication fields;
+- fixed and editable secondary usernames;
+- password, OTP, next-token, PIN, and password-change challenges;
+- certificate and multiple-certificate authentication metadata.
+
+Multiple-certificate authentication is configured with
+`set_secondary_client_certificate()` and, for encrypted keys,
+`set_secondary_key_password()`.
+
+Built-in OATH supports TOTP and HOTP. HOTP state can be persisted through
+token lock/unlock callbacks:
 
 ```rust,no_run
 use anyconnect::{Client, TokenLockResult, TokenMode};
@@ -315,7 +285,7 @@ let mut client = Client::builder()
     .token_storage_handlers(
         || TokenLockResult::Unchanged,
         |updated_secret| {
-            // Persist an HOTP counter update here, then release the lock.
+            // Persist the updated HOTP counter, then release the lock.
             let _ = updated_secret;
             true
         },
@@ -330,24 +300,93 @@ client.set_token_mode(
 # Ok::<(), anyconnect::Error>(())
 ```
 
-`TokenMode` also represents TOTP, SecurID, YubiOATH, and OIDC; unavailable
-native backends return a normal `Error::Native`. Multiple-certificate
-authentication is configured with `set_secondary_client_certificate()` and,
-for encrypted keys, `set_secondary_key_password()`.
+`TokenMode` also models SecurID, YubiOATH, and OIDC. Use
+`build_capabilities()` before selecting an optional native backend.
 
-The `second_auth_e2e` integration suite starts an in-process Rustls AnyConnect
-server and generates its X.509 material with `rcgen`. It checks group switching
-and suppression policies, all password challenge mappings, TOTP generation,
-deterministic HOTP generation and counter persistence, and the signed
-second-client-certificate exchange:
+CSD wrapper configuration and environment APIs are exposed, but wrapper
+discovery, HostScan policy, embedded WebView, and user-interface orchestration
+remain application responsibilities.
+
+## Verification
+
+Run the workspace checks:
+
+```text
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+```
+
+Platform verification entry points:
+
+```text
+./scripts/verify-docker-linux.sh
+./scripts/verify-android.sh
+./scripts/verify-ios.sh
+./scripts/verify-windows.sh
+./scripts/verify-ohos.sh
+./scripts/verify-ohos-qemu.sh
+```
+
+- Linux runs under Rust 1.85 Docker containers for amd64 and arm64.
+- Android builds static and dynamic packages for all four ABIs.
+- iOS builds device and simulator targets in both linkage modes and runs the
+  ARM64 Simulator harness.
+- Windows builds GNU/gnullvm x86-64 and ARM64 artifacts and runs the smoke
+  programs in architecture-matched Wine containers. Set
+  `ANYCONNECT_WINDOWS_SKIP_DOCKER=1` for build/PE auditing only.
+
+The Rustls E2E suite covers group policies, password challenge variants, TOTP,
+deterministic HOTP with counter persistence, and secondary client
+certificates:
 
 ```text
 cargo test -p anyconnect --test second_auth_e2e
 ```
 
-## Licensing
+### OpenHarmony / OHOS
 
-The safe Rust wrapper is MIT OR Apache-2.0. `anyconnect-sys` includes and links
-OpenConnect under LGPL-2.1-only; applications distributing a static build must
-comply with the LGPL's relinking/source requirements. See
+Build and audit all three Native SDK targets:
+
+```text
+export OHOS_SDK_NATIVE=/path/to/sdk/default/openharmony/native
+./scripts/verify-ohos.sh
+```
+
+The script builds pinned static libxml2 and vendored OpenSSL, then compiles
+OpenConnect and the safe runner. OpenConnect, OpenSSL, and libxml2 are included
+in the resulting native artifact. zlib is deliberately supplied by the
+operating system: the final OHOS shared object has `DT_NEEDED: libz.so`.
+
+Run the HAP harness on a connected device or emulator:
+
+```text
+export HVIGORW=/path/to/DevEco-Studio/Contents/tools/hvigor/bin/hvigorw
+export NODE_HOME=/path/to/DevEco-Studio/Contents/tools/node
+./tests/ohos-e2e/run.sh
+```
+
+`OHOS_E2E_TARGET` selects the HAP ABI and defaults to AArch64. The HAP does not
+bundle `libz.so`, so a `PASS` also verifies access to the system library.
+
+For full-system QEMU validation, provide the `armv7a_virt`, `arm64_virt`, and
+`x86_64_virt` OpenHarmony packages:
+
+```text
+export OHOS_QEMU_PACKAGES_DIR=/path/to/qemu/packages
+./scripts/verify-ohos-qemu.sh
+```
+
+QEMU boots every architecture in snapshot mode and runs the raw-link,
+safe-client, Rust DNS, and local-TLS secondary-authentication tests. Set
+`OHOS_QEMU_SKIP_BUILD=1` to reuse already-built Rust artifacts.
+
+## Packaging and licensing
+
+Publish `anyconnect-sys` before `anyconnect`; the safe crate's registry package
+depends on the matching `anyconnect-sys` version.
+
+The safe Rust wrapper is licensed under MIT OR Apache-2.0. `anyconnect-sys`
+contains and links OpenConnect under LGPL-2.1-only. Applications distributing
+a static build must satisfy the LGPL relinking/source requirements. See
 `crates/anyconnect-sys/vendor/openconnect/COPYING.LGPL`.
