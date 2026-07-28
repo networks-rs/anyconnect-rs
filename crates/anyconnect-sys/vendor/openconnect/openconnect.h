@@ -634,6 +634,14 @@ int openconnect_set_reported_os(struct openconnect_info *, const char *os);
 
 int openconnect_set_version_string(struct openconnect_info *vpninfo,
 				   const char *version_string);
+/*
+ * anyconnect-rs extensions for state which the OpenConnect CLI configures
+ * directly before the initial authentication request.
+ */
+int anyconnect_rs_set_authgroup(struct openconnect_info *vpninfo,
+			       const char *authgroup);
+void anyconnect_rs_set_external_auth_allowed(struct openconnect_info *vpninfo,
+					      unsigned allowed);
 int openconnect_set_mobile_info(struct openconnect_info *vpninfo,
 				const char *mobile_platform_version,
 				const char *mobile_device_type,

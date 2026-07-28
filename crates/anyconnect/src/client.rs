@@ -10,7 +10,7 @@ use std::{
     ffi::CStr,
     fs::File,
     io::Write,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
 };
 
 use crate::{
@@ -80,6 +80,7 @@ pub enum TokenLockResult {
 struct CallbackState {
     vpn: *mut anyconnect_sys::openconnect_info,
     certificate: Box<CertificateHandler>,
+    server_certificate_hashes: Vec<CString>,
     form: Box<FormHandler>,
     config: Box<ConfigHandler>,
     browser: Option<Box<BrowserHandler>>,
@@ -104,6 +105,7 @@ pub struct ClientBuilder {
     url: Option<String>,
     protocol: String,
     certificate: Box<CertificateHandler>,
+    server_certificate_hashes: Vec<String>,
     form: Box<FormHandler>,
     config: Box<ConfigHandler>,
     browser: Option<Box<BrowserHandler>>,
@@ -124,6 +126,7 @@ impl Default for ClientBuilder {
             url: None,
             protocol: "anyconnect".to_owned(),
             certificate: Box::new(|_| false),
+            server_certificate_hashes: Vec::new(),
             form: Box::new(|_| AuthFormResult::Cancelled),
             config: Box::new(|_| ConfigWriteResult::Accepted),
             browser: None,
@@ -165,6 +168,17 @@ impl ClientBuilder {
         handler: impl FnMut(&CertificateError) -> bool + Send + 'static,
     ) -> Self {
         self.certificate = Box::new(handler);
+        self
+    }
+
+    /// Accepts an otherwise-untrusted server certificate only when it matches
+    /// this OpenConnect fingerprint (`sha1:`, `sha256:` or `pin-sha256:`).
+    ///
+    /// Configured pins take precedence over [`Self::certificate_validator`]:
+    /// if at least one pin is present, a mismatch is always rejected.
+    #[must_use]
+    pub fn server_certificate_hash(mut self, fingerprint: impl Into<String>) -> Self {
+        self.server_certificate_hashes.push(fingerprint.into());
         self
     }
 
@@ -260,9 +274,15 @@ impl ClientBuilder {
     pub fn build(self) -> Result<Client> {
         crate::init()?;
         let user_agent = CString::new(self.user_agent)?;
+        let server_certificate_hashes = self
+            .server_certificate_hashes
+            .into_iter()
+            .map(CString::new)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         let mut callbacks = Box::new(CallbackState {
             vpn: std::ptr::null_mut(),
             certificate: self.certificate,
+            server_certificate_hashes,
             form: self.form,
             config: self.config,
             browser: self.browser,
@@ -302,6 +322,11 @@ impl ClientBuilder {
             tun_fd: None,
         };
         client.register_optional_callbacks()?;
+        if !client.callbacks.server_certificate_hashes.is_empty() {
+            // OpenConnect `--servercert` semantics: configured pins are the
+            // sole trust source, even for certificates trusted by the system.
+            client.set_system_trust(false);
+        }
         client.set_protocol(&self.protocol)?;
         if let Some(url) = self.url {
             client.set_url(url)?;
@@ -488,6 +513,28 @@ impl Client {
             // SAFETY: raw and value are live for this call.
             unsafe { anyconnect_sys::openconnect_set_version_string(raw, value) }
         })
+    }
+
+    /// Selects the authentication group before the initial protocol request.
+    ///
+    /// Cisco gateways use this to bind group-specific SAML and AAA state before
+    /// returning the first authentication form.
+    pub fn set_auth_group(&mut self, group: Option<&str>) -> Result<()> {
+        self.call_optional_string(group, "set authentication group", |raw, value| {
+            // SAFETY: OpenConnect copies the optional value during this call.
+            unsafe { anyconnect_sys::anyconnect_rs_set_authgroup(raw, value) }
+        })
+    }
+
+    /// Controls whether Cisco XML requests advertise external-browser SSO.
+    pub fn set_external_auth_allowed(&mut self, allowed: bool) {
+        // SAFETY: the native object is live and exclusively borrowed.
+        unsafe {
+            anyconnect_sys::anyconnect_rs_set_external_auth_allowed(
+                self.raw.as_ptr(),
+                u32::from(allowed),
+            );
+        }
     }
 
     /// Supplies mobile device metadata used by some gateways for access
@@ -874,6 +921,16 @@ impl Client {
         Ok(())
     }
 
+    /// Attaches a caller-owned TUN descriptor without taking ownership of it.
+    ///
+    /// Platform VPN APIs normally retain ownership of the descriptor returned
+    /// by their tunnel-creation call. Duplicate it before handing it to
+    /// OpenConnect so the platform and this client have independent lifetimes.
+    #[cfg(unix)]
+    pub fn setup_tun_fd_borrowed(&mut self, fd: BorrowedFd<'_>) -> Result<()> {
+        self.setup_tun_fd(fd.try_clone_to_owned()?)
+    }
+
     pub fn setup_dtls(&mut self, attempt_period_seconds: i32) -> Result<()> {
         // SAFETY: the native object is live and exclusively borrowed.
         let code = unsafe {
@@ -1112,6 +1169,18 @@ unsafe extern "C" fn validate_certificate(private: *mut c_void, reason: *const c
     let Some(state) = callback_state(private) else {
         return -1;
     };
+    if !state.server_certificate_hashes.is_empty() {
+        for fingerprint in &state.server_certificate_hashes {
+            // SAFETY: the client and configured C string are live for this callback.
+            let matches = unsafe {
+                anyconnect_sys::openconnect_check_peer_cert_hash(state.vpn, fingerprint.as_ptr())
+            };
+            if matches == 0 {
+                return 0;
+            }
+        }
+        return -1;
+    }
     let error = CertificateError {
         // SAFETY: OpenConnect owns this callback argument for the call.
         reason: unsafe { string_from_ptr(reason) }.unwrap_or_default(),
@@ -1234,6 +1303,18 @@ unsafe extern "C" fn process_form(
     let Some(mut form) = (unsafe { AuthForm::from_raw(form) }) else {
         return AuthFormResult::Error.as_raw();
     };
+    // OpenConnect records the selected group index separately from the select
+    // option value. Keep both synchronized so a preselected/default group is
+    // included in the subsequent auth-reply even when the application does
+    // not explicitly touch the selector.
+    if !form.auth_group_choices().is_empty() {
+        let Ok(selection) = usize::try_from(form.auth_group_selection()) else {
+            return AuthFormResult::Error.as_raw();
+        };
+        if form.set_auth_group_selection(selection).is_err() {
+            return AuthFormResult::Error.as_raw();
+        }
+    }
     catch_unwind(AssertUnwindSafe(|| (state.form)(&mut form)))
         .unwrap_or(AuthFormResult::Error)
         .as_raw()

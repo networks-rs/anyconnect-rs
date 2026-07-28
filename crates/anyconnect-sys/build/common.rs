@@ -336,6 +336,7 @@ fn generate_bindings(context: &BuildContext, platform: &dyn PlatformBuild) {
     let builder = bindgen::Builder::default()
         .header(context.manifest.join("src/wrapper.h").display().to_string())
         .clang_arg(format!("-I{}", context.source.display()))
+        .allowlist_function("anyconnect_rs_.*")
         .allowlist_function("openconnect_.*")
         .allowlist_type("openconnect_.*")
         .allowlist_type("oc_.*")
@@ -454,6 +455,13 @@ fn build_from_source(
     let config = build_configuration(context, platform, mode, dependencies);
     let stamp = out.join("build-configuration.txt");
 
+    // The cross builds intentionally disable Automake dependency tracking.
+    // Since the staged source tree is recreated whenever this build script
+    // runs, an internal header change would otherwise leave ABI-incompatible
+    // objects from the previous build beside newly compiled ones.
+    if build.is_dir() {
+        fs::remove_dir_all(&build).expect("failed to reset staged native build directory");
+    }
     reset_native_build_if_changed(&build, &prefix, &stamp, &config);
     fs::create_dir_all(&build).expect("failed to create native build directory");
     let config_include = build.join("cargo-config");

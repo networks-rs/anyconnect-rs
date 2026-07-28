@@ -19,6 +19,17 @@ release overlay under `OUT_DIR` before compiling. This preserves the previous
 release-tarball build without requiring Autoconf, Automake, or Libtool on
 consumer machines. Files present in both inputs are byte-identical.
 
+The vendored tree carries two namespaced `anyconnect_rs_*` library extensions:
+
+- initialize `vpninfo->authgroup` before the first Cisco XML POST, matching the
+  OpenConnect CLI `--authgroup` behavior;
+- control `vpninfo->no_external_auth`, matching the CLI
+  `--no-external-auth` behavior.
+
+They only expose state that the upstream CLI already configures directly.
+Keeping the symbols namespaced avoids claiming an upstream OpenConnect ABI and
+keeps future source updates easy to audit.
+
 For Git checkouts, initialize the source with:
 
 ```text

@@ -2,6 +2,12 @@ use std::time::Duration;
 
 use anyconnect::{Client, LogLevel};
 
+#[cfg(unix)]
+use std::{
+    os::fd::{AsFd, AsRawFd},
+    os::unix::net::UnixStream,
+};
+
 #[test]
 fn client_uses_anyconnect_protocol() {
     let client = Client::builder().build().unwrap();
@@ -47,6 +53,9 @@ fn mobile_and_tunnel_controls_are_safe_before_connecting() {
         .unwrap();
     client.set_exact_user_agent("mobile-vpn/1").unwrap();
     client.set_client_version("1.0.0").unwrap();
+    client.set_auth_group(Some("duanxin")).unwrap();
+    client.set_external_auth_allowed(false);
+    client.set_auth_group(None).unwrap();
 
     client.set_log_level(LogLevel::Trace);
     client.set_xml_post(true);
@@ -71,4 +80,20 @@ fn mobile_and_tunnel_controls_are_safe_before_connecting() {
     assert!(client.authentication_expiration().is_none());
     assert!(client.cstp_compression().is_none());
     assert!(client.dtls_compression().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn borrowed_tun_descriptor_keeps_platform_owner_alive() {
+    let (_peer, platform_tun) = UnixStream::pair().unwrap();
+    let platform_fd = platform_tun.as_raw_fd();
+
+    {
+        let mut client = Client::builder().build().unwrap();
+        client.setup_tun_fd_borrowed(platform_tun.as_fd()).unwrap();
+    }
+
+    // Dropping Client closes only its duplicate. The platform-owned
+    // descriptor must remain valid for VpnConnection's independent lifetime.
+    assert!(unsafe { libc::fcntl(platform_fd, libc::F_GETFD) } >= 0);
 }

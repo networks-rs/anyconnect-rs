@@ -500,6 +500,275 @@ int openconnect_setup_tun_script(struct openconnect_info *vpninfo,
 	return openconnect_setup_tun_fd(vpninfo, fds[0]);
 }
 
+#define TUN_DNS_REDIRECT_SLOTS 64
+
+struct tun_dns_redirect_entry {
+	uint32_t client_addr;
+	uint32_t original_dns_addr;
+	uint32_t vpn_dns_addr;
+	uint16_t client_port;
+	uint16_t dns_id;
+	unsigned char valid;
+};
+
+struct tun_dns_redirect_state {
+	struct tun_dns_redirect_entry entries[TUN_DNS_REDIRECT_SLOTS];
+	unsigned int next;
+};
+
+static uint16_t tun_read_be16(const unsigned char *data)
+{
+	return ((uint16_t)data[0] << 8) | data[1];
+}
+
+static void tun_write_be16(unsigned char *data, uint16_t value)
+{
+	data[0] = value >> 8;
+	data[1] = value & 0xff;
+}
+
+static uint32_t tun_checksum_add(uint32_t sum, const unsigned char *data,
+				int len)
+{
+	while (len > 1) {
+		sum += ((uint16_t)data[0] << 8) | data[1];
+		data += 2;
+		len -= 2;
+	}
+	if (len)
+		sum += (uint16_t)data[0] << 8;
+	return sum;
+}
+
+static uint16_t tun_checksum_finish(uint32_t sum)
+{
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	return (uint16_t)~sum;
+}
+
+static void tun_recalculate_ipv4_udp_checksums(unsigned char *data,
+					       int ip_header_len,
+					       int udp_len)
+{
+	unsigned char *udp = data + ip_header_len;
+	uint32_t sum;
+	uint16_t checksum;
+
+	data[10] = data[11] = 0;
+	checksum = tun_checksum_finish(tun_checksum_add(0, data, ip_header_len));
+	tun_write_be16(data + 10, checksum);
+
+	/* An all-zero UDP checksum is explicitly valid for IPv4. */
+	if (!udp[6] && !udp[7])
+		return;
+
+	udp[6] = udp[7] = 0;
+	sum = tun_checksum_add(0, data + 12, 8);
+	sum += IPPROTO_UDP;
+	sum += udp_len;
+	sum = tun_checksum_add(sum, udp, udp_len);
+	checksum = tun_checksum_finish(sum);
+	if (!checksum)
+		checksum = 0xffff;
+	tun_write_be16(udp + 6, checksum);
+}
+
+static int tun_ipv4_udp_dns(unsigned char *data, int len,
+			    int *ip_header_len, int *udp_len)
+{
+	int total_len;
+	uint16_t fragment;
+	unsigned char *udp;
+
+	if (!data || len < 28 || (data[0] >> 4) != 4 ||
+	    data[9] != IPPROTO_UDP)
+		return 0;
+
+	*ip_header_len = (data[0] & 0x0f) * 4;
+	if (*ip_header_len < 20 || len < *ip_header_len + 8)
+		return 0;
+
+	total_len = tun_read_be16(data + 2);
+	if (total_len < *ip_header_len + 8 || total_len > len)
+		return 0;
+
+	fragment = tun_read_be16(data + 6);
+	if (fragment & 0x3fff)
+		return 0;
+
+	udp = data + *ip_header_len;
+	*udp_len = tun_read_be16(udp + 4);
+	if (*udp_len < 12 || *ip_header_len + *udp_len > total_len)
+		return 0;
+	return tun_read_be16(udp) == 53 || tun_read_be16(udp + 2) == 53;
+}
+
+static int tun_first_ipv4_dns(struct openconnect_info *vpninfo,
+			      uint32_t *address)
+{
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		struct in_addr parsed;
+
+		if (!vpninfo->ip_info.dns[i])
+			continue;
+		if (inet_pton(AF_INET, vpninfo->ip_info.dns[i], &parsed) == 1) {
+			*address = parsed.s_addr;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * HarmonyOS routes DNS for native applications to VpnConfig.dnsAddresses,
+ * but an Android compatibility environment can retain its uplink resolver.
+ * If that resolver's address is itself covered by a server split-include,
+ * the query arrives on the VPN TUN and would otherwise be sent to the
+ * headend with the wrong destination.
+ *
+ * Redirect only DNS traffic which the operating system has already placed
+ * on this TUN. This is the same generic DNS-hijack boundary used by paws and
+ * preserves the AnyConnect invariant that tunneled DNS uses a headend DNS
+ * server. No domain, resolver, or customer network is hard-coded.
+ */
+static void redirect_tun_dns_out(struct openconnect_info *vpninfo,
+				 unsigned char *data, int len)
+{
+	struct tun_dns_redirect_state *state;
+	struct tun_dns_redirect_entry *entry;
+	unsigned char *udp;
+	uint32_t original_dns_addr;
+	uint32_t vpn_dns_addr;
+	int ip_header_len;
+	int udp_len;
+
+	if (!tun_ipv4_udp_dns(data, len, &ip_header_len, &udp_len))
+		return;
+	udp = data + ip_header_len;
+	if (tun_read_be16(udp + 2) != 53)
+		return;
+	if (!tun_first_ipv4_dns(vpninfo, &vpn_dns_addr))
+		return;
+
+	memcpy(&original_dns_addr, data + 16, sizeof(original_dns_addr));
+	if (original_dns_addr == vpn_dns_addr)
+		return;
+
+	state = vpninfo->tun_dns_redirect_state;
+	if (!state) {
+		state = calloc(1, sizeof(*state));
+		if (!state)
+			return;
+		vpninfo->tun_dns_redirect_state = state;
+	}
+
+	entry = &state->entries[state->next++ % TUN_DNS_REDIRECT_SLOTS];
+	memcpy(&entry->client_addr, data + 12, sizeof(entry->client_addr));
+	entry->original_dns_addr = original_dns_addr;
+	entry->vpn_dns_addr = vpn_dns_addr;
+	entry->client_port = tun_read_be16(udp);
+	entry->dns_id = tun_read_be16(udp + 8);
+	entry->valid = 1;
+
+	memcpy(data + 16, &vpn_dns_addr, sizeof(vpn_dns_addr));
+	tun_recalculate_ipv4_udp_checksums(data, ip_header_len, udp_len);
+	vpn_progress(vpninfo, PRG_DEBUG,
+		     "Redirected tunneled DNS query to headend resolver "
+		     "id=%04x port=%u\n",
+		     entry->dns_id, entry->client_port);
+}
+
+static void redirect_tun_dns_in(struct openconnect_info *vpninfo,
+				unsigned char *data, int len)
+{
+	struct tun_dns_redirect_state *state = vpninfo->tun_dns_redirect_state;
+	unsigned char *udp;
+	uint32_t source_addr;
+	uint32_t destination_addr;
+	uint16_t destination_port;
+	uint16_t dns_id;
+	int ip_header_len;
+	int udp_len;
+	int i;
+
+	if (!state ||
+	    !tun_ipv4_udp_dns(data, len, &ip_header_len, &udp_len))
+		return;
+	udp = data + ip_header_len;
+	if (tun_read_be16(udp) != 53)
+		return;
+
+	memcpy(&source_addr, data + 12, sizeof(source_addr));
+	memcpy(&destination_addr, data + 16, sizeof(destination_addr));
+	destination_port = tun_read_be16(udp + 2);
+	dns_id = tun_read_be16(udp + 8);
+
+	for (i = 0; i < TUN_DNS_REDIRECT_SLOTS; i++) {
+		struct tun_dns_redirect_entry *entry = &state->entries[i];
+
+		if (!entry->valid || entry->vpn_dns_addr != source_addr ||
+		    entry->client_addr != destination_addr ||
+		    entry->client_port != destination_port ||
+		    entry->dns_id != dns_id)
+			continue;
+
+		memcpy(data + 12, &entry->original_dns_addr,
+		       sizeof(entry->original_dns_addr));
+		entry->valid = 0;
+		tun_recalculate_ipv4_udp_checksums(data, ip_header_len, udp_len);
+		vpn_progress(vpninfo, PRG_DEBUG,
+			     "Restored tunneled DNS response source "
+			     "id=%04x port=%u\n",
+			     dns_id, destination_port);
+		return;
+	}
+}
+
+/*
+ * Trace DNS at the caller-supplied TUN boundary. This is deliberately
+ * metadata-only: it never parses or logs query names.
+ */
+static void trace_tun_dns_packet(struct openconnect_info *vpninfo,
+				 const char *direction,
+				 const unsigned char *data, int len)
+{
+	int ip_header_len;
+	unsigned int src_port, dst_port;
+	unsigned int dns_id = 0, dns_flags = 0, dns_rcode = 0;
+
+	if (!data || len < 28 || (data[0] >> 4) != 4 || data[9] != 17)
+		return;
+
+	ip_header_len = (data[0] & 0x0f) * 4;
+	if (ip_header_len < 20 || len < ip_header_len + 8)
+		return;
+
+	src_port = ((unsigned int)data[ip_header_len] << 8) |
+		   data[ip_header_len + 1];
+	dst_port = ((unsigned int)data[ip_header_len + 2] << 8) |
+		   data[ip_header_len + 3];
+	if (src_port != 53 && dst_port != 53)
+		return;
+
+	if (len >= ip_header_len + 12) {
+		const unsigned char *dns = data + ip_header_len + 8;
+		dns_id = ((unsigned int)dns[0] << 8) | dns[1];
+		dns_flags = ((unsigned int)dns[2] << 8) | dns[3];
+		dns_rcode = dns_flags & 0x0f;
+	}
+
+	vpn_progress(vpninfo, PRG_TRACE,
+		     "TUN DNS %s %u.%u.%u.%u:%u -> %u.%u.%u.%u:%u "
+		     "len=%d id=%04x qr=%u rcode=%u\n",
+		     direction,
+		     data[12], data[13], data[14], data[15], src_port,
+		     data[16], data[17], data[18], data[19], dst_port,
+		     len, dns_id, !!(dns_flags & 0x8000), dns_rcode);
+}
+
 int os_read_tun(struct openconnect_info *vpninfo, struct pkt *pkt)
 {
 	int prefix_size = 0;
@@ -516,6 +785,8 @@ int os_read_tun(struct openconnect_info *vpninfo, struct pkt *pkt)
 		return -1;
 
 	pkt->len = len - prefix_size;
+	redirect_tun_dns_out(vpninfo, pkt->data, pkt->len);
+	trace_tun_dns_packet(vpninfo, "out", pkt->data, pkt->len);
 	return 0;
 }
 
@@ -523,6 +794,9 @@ int os_write_tun(struct openconnect_info *vpninfo, struct pkt *pkt)
 {
 	unsigned char *data = pkt->data;
 	int len = pkt->len;
+
+	redirect_tun_dns_in(vpninfo, data, len);
+	trace_tun_dns_packet(vpninfo, "in", data, len);
 
 #ifdef TUN_HAS_AF_PREFIX
 	if (!vpninfo->script_tun) {
@@ -572,6 +846,9 @@ int os_write_tun(struct openconnect_info *vpninfo, struct pkt *pkt)
 
 void os_shutdown_tun(struct openconnect_info *vpninfo)
 {
+	free(vpninfo->tun_dns_redirect_state);
+	vpninfo->tun_dns_redirect_state = NULL;
+
 	if (vpninfo->script_tun) {
 		/* nuke the whole process group */
 		kill(-vpninfo->script_tun, SIGHUP);

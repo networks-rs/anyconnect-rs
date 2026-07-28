@@ -588,6 +588,20 @@ int openconnect_set_version_string(struct openconnect_info *vpninfo,
 	return 0;
 }
 
+int anyconnect_rs_set_authgroup(struct openconnect_info *vpninfo,
+			       const char *authgroup)
+{
+	UTF8CHECK(authgroup);
+	STRDUP(vpninfo->authgroup, authgroup);
+	return 0;
+}
+
+void anyconnect_rs_set_external_auth_allowed(struct openconnect_info *vpninfo,
+					      unsigned allowed)
+{
+	vpninfo->no_external_auth = !allowed;
+}
+
 const char *add_option_dup(struct oc_vpn_option **list,
 			   const char *opt,
 			   const char *val, int val_len)

@@ -133,14 +133,8 @@ impl Drop for TestCertificateFiles {
 fn spawn_server(
     expected_requests: usize,
     client_ca: Option<CertificateDer<'static>>,
-    mut handler: impl FnMut(usize, &str, bool) -> Result<HttpResponse, String> + Send + 'static,
+    handler: impl FnMut(usize, &str, bool) -> Result<HttpResponse, String> + Send + 'static,
 ) -> Result<TestServer, String> {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| error.to_string())?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| error.to_string())?;
-    let address = listener.local_addr().map_err(|error| error.to_string())?;
-
     let CertifiedKey { cert, signing_key } =
         generate_simple_self_signed(["localhost".to_owned()]).map_err(|error| error.to_string())?;
     let server_certificates = vec![cert.der().clone()];
@@ -161,8 +155,19 @@ fn spawn_server(
             .with_single_cert(server_certificates, server_key)
             .map_err(|error| error.to_string())?
     };
-    let tls = Arc::new(tls);
+    spawn_server_with_config(expected_requests, Arc::new(tls), handler)
+}
 
+fn spawn_server_with_config(
+    expected_requests: usize,
+    tls: Arc<ServerConfig>,
+    mut handler: impl FnMut(usize, &str, bool) -> Result<HttpResponse, String> + Send + 'static,
+) -> Result<TestServer, String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| error.to_string())?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let address = listener.local_addr().map_err(|error| error.to_string())?;
     let server_thread = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut requests = Vec::with_capacity(expected_requests);
@@ -386,6 +391,150 @@ fn check(trace: &mut FormTrace, condition: bool, message: impl Into<String>) {
     if !condition {
         trace.errors.push(message.into());
     }
+}
+
+#[test]
+fn preselected_group_is_present_in_initial_xml_post() {
+    let _openconnect_guard = serialize_openconnect();
+    let server = spawn_server(2, None, |index, body, _| match index {
+        0 => {
+            require(body, r#"type="init""#)?;
+            require(body, "<group-select>primary</group-select>")?;
+            require_absent(body, "single-sign-on-v2")?;
+            require_absent(body, "single-sign-on-external-browser")?;
+            Ok(auth_response(
+                "main",
+                "preselected-group",
+                group_login_form(),
+            ))
+        }
+        1 => {
+            require(body, r#"type="auth-reply""#)?;
+            require(body, "<group-select>primary</group-select>")?;
+            require(body, "<username>primary-user</username>")?;
+            require(body, "<password>primary-secret</password>")?;
+            Ok(success_response("preselected-group-session"))
+        }
+        _ => Err(format!("unexpected request {index}")),
+    })
+    .expect("start TLS server");
+
+    let mut client = Client::builder()
+        .url(&server.url)
+        .certificate_validator(|_| true)
+        .authentication_handler(|form| {
+            assert_eq!(
+                form.selected_auth_group().map(|choice| choice.name),
+                Some("primary".to_owned())
+            );
+            for mut option in form.options() {
+                if option.is_ignored() {
+                    continue;
+                }
+                match option.name().as_deref() {
+                    Some("username") => option.set_value("primary-user").unwrap(),
+                    Some("password") => option.set_value("primary-secret").unwrap(),
+                    _ => {}
+                }
+            }
+            AuthFormResult::Submit
+        })
+        .build()
+        .expect("build client");
+    client
+        .set_auth_group(Some("primary"))
+        .expect("set initial auth group");
+    client.set_external_auth_allowed(false);
+    let auth_result = client.obtain_cookie();
+    let requests = server.finish();
+    auth_result.expect("obtain cookie");
+    assert_webvpn_cookie(&client, "preselected-group-session");
+    assert_eq!(requests.len(), 2);
+}
+
+#[test]
+fn server_certificate_pin_uses_openconnect_hash_matching() {
+    let _openconnect_guard = serialize_openconnect();
+    let CertifiedKey { cert, signing_key } =
+        generate_simple_self_signed(["localhost".to_owned()]).expect("generate server certificate");
+    let tls = Arc::new(
+        ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
+            )
+            .expect("build TLS server config"),
+    );
+    let first_server =
+        spawn_server_with_config(2, Arc::clone(&tls), |index, _body, _| match index {
+            0 => Ok(auth_response(
+                "main",
+                "pinned-login",
+                r#"<form method="post">
+                 <input type="text" name="username" label="Username"/>
+                 <input type="password" name="password" label="Password"/>
+               </form>"#,
+            )),
+            1 => Ok(success_response("pinned-session")),
+            _ => unreachable!(),
+        })
+        .expect("start first TLS server");
+
+    let observed_pin = Arc::new(Mutex::new(None::<String>));
+    let callback_pin = Arc::clone(&observed_pin);
+    let mut first = Client::builder()
+        .url(&first_server.url)
+        .certificate_validator(move |certificate| {
+            *callback_pin.lock().expect("pin lock") = certificate.fingerprint.clone();
+            true
+        })
+        .authentication_handler(fill_primary_credentials)
+        .build()
+        .expect("build first client");
+    first.obtain_cookie().expect("obtain first cookie");
+    assert_eq!(first_server.finish().len(), 2);
+    let pin = observed_pin
+        .lock()
+        .expect("pin lock")
+        .clone()
+        .expect("peer pin");
+    drop(first);
+
+    let pinned_server = spawn_server_with_config(2, tls, |index, _body, _| match index {
+        0 => Ok(auth_response(
+            "main",
+            "pinned-login",
+            r#"<form method="post">
+                     <input type="text" name="username" label="Username"/>
+                     <input type="password" name="password" label="Password"/>
+                   </form>"#,
+        )),
+        1 => Ok(success_response("pinned-session")),
+        _ => unreachable!(),
+    })
+    .expect("start pinned TLS server");
+    let mut pinned = Client::builder()
+        .url(&pinned_server.url)
+        .server_certificate_hash(pin)
+        .certificate_validator(|_| panic!("pin match must bypass the fallback validator"))
+        .authentication_handler(fill_primary_credentials)
+        .build()
+        .expect("build pinned client");
+    pinned.obtain_cookie().expect("obtain pinned cookie");
+    assert_webvpn_cookie(&pinned, "pinned-session");
+    assert_eq!(pinned_server.finish().len(), 2);
+}
+
+fn fill_primary_credentials(form: &mut anyconnect::AuthForm<'_>) -> AuthFormResult {
+    for mut option in form.options() {
+        match option.name().as_deref() {
+            Some("username") => option.set_value("primary-user").unwrap(),
+            Some("password") => option.set_value("primary-secret").unwrap(),
+            _ => {}
+        }
+    }
+    AuthFormResult::Submit
 }
 
 #[test]

@@ -823,6 +823,12 @@ struct openconnect_info {
 	int (*ssl_read)(struct openconnect_info *vpninfo, char *buf, size_t len);
 	int (*ssl_gets)(struct openconnect_info *vpninfo, char *buf, size_t len);
 	int (*ssl_write)(struct openconnect_info *vpninfo, char *buf, size_t len);
+
+	/*
+	 * Platform TUN DNS redirection state. Keep private extensions at the
+	 * end so their layout cannot move existing OpenConnect fields.
+	 */
+	void *tun_dns_redirect_state;
 };
 
 struct vpn_proto {
