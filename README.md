@@ -14,10 +14,10 @@ official LGPL-2.1-only OpenConnect 9.20 source.
 
 ## Workspace layout
 
-| Crate | Purpose |
-| --- | --- |
+| Crate            | Purpose                                                                                                  |
+| ---------------- | -------------------------------------------------------------------------------------------------------- |
 | `anyconnect-sys` | Generates FFI declarations from the pinned `openconnect.h` and compiles the matching OpenConnect source. |
-| `anyconnect` | Owns native state, contains callback panics at the FFI boundary, and exposes Rust-owned safe types. |
+| `anyconnect`     | Owns native state, contains callback panics at the FFI boundary, and exposes Rust-owned safe types.      |
 
 The native and safe layers are built from one source revision, preventing a
 generated-binding/native-library version mismatch.
@@ -41,15 +41,15 @@ OpenConnect transport implementation; it is not a dependency substitution.
 
 The pinned source exposes these public protocol backends:
 
-| Name passed to `ClientBuilder::protocol` | Compatible service |
-| --- | --- |
-| `anyconnect` | Cisco AnyConnect SSL VPN and ocserv |
-| `nc` | Juniper Network Connect |
-| `gp` | Palo Alto Networks GlobalProtect |
-| `pulse` | Pulse Connect Secure |
-| `f5` | F5 BIG-IP SSL VPN |
-| `fortinet` | FortiGate SSL VPN |
-| `array` | Array Networks SSL VPN |
+| Name passed to `ClientBuilder::protocol` | Compatible service                  |
+| ---------------------------------------- | ----------------------------------- |
+| `anyconnect`                             | Cisco AnyConnect SSL VPN and ocserv |
+| `nc`                                     | Juniper Network Connect             |
+| `gp`                                     | Palo Alto Networks GlobalProtect    |
+| `pulse`                                  | Pulse Connect Secure                |
+| `f5`                                     | F5 BIG-IP SSL VPN                   |
+| `fortinet`                               | FortiGate SSL VPN                   |
+| `array`                                  | Array Networks SSL VPN              |
 
 Use `supported_protocols()` instead of hard-coding this list when presenting
 runtime choices:
@@ -124,12 +124,12 @@ and use `CommandHandle` to send cancel, pause, detach, or statistics commands.
 
 ### Cargo features
 
-| Feature | Default | Effect |
-| --- | --- | --- |
-| `static` | Yes | Builds and links OpenConnect statically. |
-| `rust-dns` | Yes | Exposes the Hickory-based `HickoryDnsResolver` on Unix targets. |
-| `vendored-openssl` | No | Builds OpenSSL through `openssl-src` instead of discovering a system installation. |
-| `rediect-tun-dns` | No | Redirects DNS packets already routed into a caller-owned TUN to the first headend DNS server and restores the response source address. Intended for OpenHarmony compatibility environments. |
+| Feature            | Default | Effect                                                                                                                                                                                      |
+| ------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `static`           | Yes     | Builds and links OpenConnect statically.                                                                                                                                                    |
+| `rust-dns`         | Yes     | Exposes the Hickory-based `HickoryDnsResolver` on Unix targets.                                                                                                                             |
+| `vendored-openssl` | No      | Builds OpenSSL through `openssl-src` instead of discovering a system installation.                                                                                                          |
+| `rediect-tun-dns`  | No      | Redirects DNS packets already routed into a caller-owned TUN to the first headend DNS server and restores the response source address. Intended for OpenHarmony compatibility environments. |
 
 Common build modes:
 
@@ -169,13 +169,13 @@ consumers do not need Git, Autoconf, Automake, or Libtool.
 The source build requires a C compiler, POSIX shell, `make`, `pkg-config`,
 libxml2, zlib, and OpenSSL. Discovery can be overridden with:
 
-| Variable | Purpose |
-| --- | --- |
-| `ANYCONNECT_LIBXML2_DIR` | libxml2 prefix |
-| `ANYCONNECT_ZLIB_DIR` | zlib prefix |
-| `ANYCONNECT_OPENSSL_DIR` | OpenSSL prefix |
-| `ANYCONNECT_SOURCE_DIR` | compatible OpenConnect source tree |
-| `ANYCONNECT_LIB_DIR` | already-built OpenConnect library directory |
+| Variable                   | Purpose                                            |
+| -------------------------- | -------------------------------------------------- |
+| `ANYCONNECT_LIBXML2_DIR`   | libxml2 prefix                                     |
+| `ANYCONNECT_ZLIB_DIR`      | zlib prefix                                        |
+| `ANYCONNECT_OPENSSL_DIR`   | OpenSSL prefix                                     |
+| `ANYCONNECT_SOURCE_DIR`    | compatible OpenConnect source tree                 |
+| `ANYCONNECT_LIB_DIR`       | already-built OpenConnect library directory        |
 | `ANYCONNECT_SYS_NO_LINK=1` | generate and check bindings without native linking |
 
 Dependency-prefix variables also accept Cargo's target-prefixed form, for
@@ -186,14 +186,14 @@ example `AARCH64_UNKNOWN_LINUX_GNU_ANYCONNECT_LIBXML2_DIR`.
 The source-build matrix follows the platform and architecture coverage used by
 the local `cronet-rs` workspace:
 
-| Platform | Architectures | Rust targets |
-| --- | --- | --- |
-| Linux | x86-64, ARM64 | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` |
-| macOS | x86-64, Apple Silicon | `x86_64-apple-darwin`, `aarch64-apple-darwin` |
-| Android | x86, x86-64, ARMv7, ARM64 | `i686-linux-android`, `x86_64-linux-android`, `armv7-linux-androideabi`, `aarch64-linux-android` |
-| iOS | x86-64 Simulator, ARM64 Simulator/device | `x86_64-apple-ios`, `aarch64-apple-ios-sim`, `aarch64-apple-ios` |
-| Windows | x86-64, ARM64 | `x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm` |
-| OpenHarmony | ARMv7, ARM64, x86-64 | `armv7-unknown-linux-ohos`, `aarch64-unknown-linux-ohos`, `x86_64-unknown-linux-ohos` |
+| Platform    | Architectures                            | Rust targets                                                                                     |
+| ----------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Linux       | x86-64, ARM64                            | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`                                          |
+| macOS       | x86-64, Apple Silicon                    | `x86_64-apple-darwin`, `aarch64-apple-darwin`                                                    |
+| Android     | x86, x86-64, ARMv7, ARM64                | `i686-linux-android`, `x86_64-linux-android`, `armv7-linux-androideabi`, `aarch64-linux-android` |
+| iOS         | x86-64 Simulator, ARM64 Simulator/device | `x86_64-apple-ios`, `aarch64-apple-ios-sim`, `aarch64-apple-ios`                                 |
+| Windows     | x86-64, ARM64                            | `x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm`                                            |
+| OpenHarmony | ARMv7, ARM64, x86-64                     | `armv7-unknown-linux-ohos`, `aarch64-unknown-linux-ohos`, `x86_64-unknown-linux-ohos`            |
 
 OpenConnect's Windows build uses Autoconf and MinGW, not MSVC. Windows support
 therefore uses Rust's GNU/gnullvm targets.
