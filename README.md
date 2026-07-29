@@ -129,6 +129,7 @@ and use `CommandHandle` to send cancel, pause, detach, or statistics commands.
 | `static` | Yes | Builds and links OpenConnect statically. |
 | `rust-dns` | Yes | Exposes the Hickory-based `HickoryDnsResolver` on Unix targets. |
 | `vendored-openssl` | No | Builds OpenSSL through `openssl-src` instead of discovering a system installation. |
+| `rediect-tun-dns` | No | Redirects DNS packets already routed into a caller-owned TUN to the first headend DNS server and restores the response source address. Intended for OpenHarmony compatibility environments. |
 
 Common build modes:
 
@@ -138,6 +139,9 @@ cargo build
 
 # Static OpenConnect and source-built OpenSSL
 cargo build --features vendored-openssl
+
+# OpenHarmony caller-owned TUN with compatibility-environment DNS forwarding
+cargo build --features rediect-tun-dns
 
 # Shared OpenConnect while retaining Rust DNS
 cargo build --no-default-features --features rust-dns

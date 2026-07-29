@@ -28,6 +28,11 @@ default = ["static"]
 static = []
 # Mirrors rust-openssl's source-build option for the TLS dependency.
 vendored-openssl = ["openssl-sys/vendored"]
+# Redirect DNS packets already routed into the caller-owned TUN to the first
+# headend-provided DNS server, restoring the original response source address.
+# This is required by OpenHarmony compatibility environments and is opt-in for
+# all consumers.
+rediect-tun-dns = []
 
 [dependencies]
 libc = "0.2"

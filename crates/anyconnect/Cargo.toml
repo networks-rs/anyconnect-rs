@@ -14,6 +14,7 @@ default = ["static", "rust-dns"]
 static = ["anyconnect-sys/static"]
 vendored-openssl = ["anyconnect-sys/vendored-openssl"]
 rust-dns = ["dep:hickory-resolver", "dep:tokio"]
+rediect-tun-dns = ["anyconnect-sys/rediect-tun-dns"]
 
 [dependencies]
 anyconnect-sys = { path = "../anyconnect-sys", version = "0.1.0", default-features = false }

@@ -562,14 +562,11 @@ impl Client {
     }
 
     pub fn set_cookie(&mut self, cookie: impl AsRef<str>) -> Result<()> {
-        self.call_string(
-            cookie.as_ref(),
-            "set authentication cookie",
-            |raw, value| {
-                // SAFETY: raw and value are live for this call.
-                unsafe { anyconnect_sys::openconnect_set_cookie(raw, value) }
-            },
-        )
+        let cookie = reusable_cookie(self.protocol().as_deref(), cookie.as_ref());
+        self.call_string(&cookie, "set authentication cookie", |raw, value| {
+            // SAFETY: raw and value are live for this call.
+            unsafe { anyconnect_sys::openconnect_set_cookie(raw, value) }
+        })
     }
 
     #[must_use]
@@ -1543,4 +1540,50 @@ fn callback_state<'a>(private: *mut c_void) -> Option<&'a mut CallbackState> {
     let mut private = NonNull::new(private.cast::<CallbackState>())?;
     // SAFETY: every registered callback receives the boxed state pointer.
     Some(unsafe { private.as_mut() })
+}
+
+/// OpenConnect accepts either a bare protocol cookie or a semicolon-separated
+/// cookie list. Its generic cookie splitter treats every `=` as a name/value
+/// delimiter, so a bare, padded AnyConnect session token (for example an
+/// ocserv Base64 token ending in `=`) would otherwise be parsed as a cookie
+/// with the token prefix as its name. Preserve already named cookie lists and
+/// make the AnyConnect `webvpn` name explicit for every bare token.
+fn reusable_cookie(protocol: Option<&str>, cookie: &str) -> String {
+    let is_anyconnect = protocol.is_some_and(|value| value.eq_ignore_ascii_case("anyconnect"));
+    let has_webvpn_name = cookie
+        .split(';')
+        .any(|part| part.trim_start().starts_with("webvpn="));
+    if is_anyconnect && !has_webvpn_name {
+        format!("webvpn={cookie}")
+    } else {
+        cookie.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod cookie_tests {
+    use super::reusable_cookie;
+
+    #[test]
+    fn names_bare_anyconnect_cookie_before_native_handoff() {
+        assert_eq!(
+            reusable_cookie(
+                Some("anyconnect"),
+                "ADHG9WNRf9CEEL8ViHWI9UfUqIm3RfdHJCClsHQB5BU="
+            ),
+            "webvpn=ADHG9WNRf9CEEL8ViHWI9UfUqIm3RfdHJCClsHQB5BU="
+        );
+    }
+
+    #[test]
+    fn preserves_named_anyconnect_cookie_list() {
+        let cookie = "openconnect_strapkey=key; webvpn=session==";
+        assert_eq!(reusable_cookie(Some("anyconnect"), cookie), cookie);
+    }
+
+    #[test]
+    fn does_not_rewrite_other_protocol_cookies() {
+        let cookie = "SVPNCOOKIE=session==";
+        assert_eq!(reusable_cookie(Some("fortinet"), cookie), cookie);
+    }
 }

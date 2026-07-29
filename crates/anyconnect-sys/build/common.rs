@@ -18,6 +18,7 @@ const OPENSSL_ENV: &str = "ANYCONNECT_OPENSSL_DIR";
 const OPENCONNECT_VERSION: &str = "9.20";
 const OPENCONNECT_COMMIT: &str = "8ae87c089bac597d9e09902bbedd03e0c45d8269";
 const OPENCONNECT_RELEASE_OVERLAY: &str = "build-aux/openconnect-9.20";
+const REDIECT_TUN_DNS_FEATURE_ENV: &str = "CARGO_FEATURE_REDIECT_TUN_DNS";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LinkMode {
@@ -644,6 +645,9 @@ fn compiler_flags(
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
     platform.extend_compiler_flags(context, dependencies, &mut flags);
+    if env::var_os(REDIECT_TUN_DNS_FEATURE_ENV).is_some() {
+        flags.push("-DOPENCONNECT_REDIECT_TUN_DNS=1".to_owned());
+    }
     if let Some(extra) = env_os("CFLAGS") {
         flags.push(extra.to_string_lossy().into_owned());
     }
@@ -658,11 +662,12 @@ fn build_configuration(
     dependencies: &Dependencies,
 ) -> String {
     format!(
-        "native_build_revision=12\nopenconnect_commit={OPENCONNECT_COMMIT}\nplatform={}\ntarget={}\nhost={}\nmode={}\nlinker={:?}\nopenssl={:?}\nlibxml2={:?}\nzlib={:?}\n",
+        "native_build_revision=13\nopenconnect_commit={OPENCONNECT_COMMIT}\nplatform={}\ntarget={}\nhost={}\nmode={}\nrediect_tun_dns={}\nlinker={:?}\nopenssl={:?}\nlibxml2={:?}\nzlib={:?}\n",
         platform.configuration_tag(context),
         context.target,
         context.host,
         mode.as_str(),
+        env::var_os(REDIECT_TUN_DNS_FEATURE_ENV).is_some(),
         target_tool_override("LD", &context.target),
         dependencies.openssl,
         dependencies.libxml2,

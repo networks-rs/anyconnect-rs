@@ -500,6 +500,7 @@ int openconnect_setup_tun_script(struct openconnect_info *vpninfo,
 	return openconnect_setup_tun_fd(vpninfo, fds[0]);
 }
 
+#ifdef OPENCONNECT_REDIECT_TUN_DNS
 #define TUN_DNS_REDIRECT_SLOTS 64
 
 struct tun_dns_redirect_entry {
@@ -623,16 +624,15 @@ static int tun_first_ipv4_dns(struct openconnect_info *vpninfo,
 }
 
 /*
- * HarmonyOS routes DNS for native applications to VpnConfig.dnsAddresses,
- * but an Android compatibility environment can retain its uplink resolver.
- * If that resolver's address is itself covered by a server split-include,
- * the query arrives on the VPN TUN and would otherwise be sent to the
- * headend with the wrong destination.
+ * OpenHarmony routes DNS for native applications to VpnConfig.dnsAddresses,
+ * but a compatibility environment can retain its uplink resolver. If that
+ * resolver's address is itself covered by a server split-include, the query
+ * arrives on the VPN TUN and would otherwise be sent to the headend with the
+ * wrong destination.
  *
- * Redirect only DNS traffic which the operating system has already placed
- * on this TUN. This is the same generic DNS-hijack boundary used by paws and
- * preserves the AnyConnect invariant that tunneled DNS uses a headend DNS
- * server. No domain, resolver, or customer network is hard-coded.
+ * Redirect only DNS traffic which the operating system has already placed on
+ * this TUN. This preserves the AnyConnect invariant that tunneled DNS uses a
+ * headend DNS server. No domain, resolver, or customer network is hard-coded.
  */
 static void redirect_tun_dns_out(struct openconnect_info *vpninfo,
 				 unsigned char *data, int len)
@@ -739,7 +739,8 @@ static void trace_tun_dns_packet(struct openconnect_info *vpninfo,
 	unsigned int src_port, dst_port;
 	unsigned int dns_id = 0, dns_flags = 0, dns_rcode = 0;
 
-	if (!data || len < 28 || (data[0] >> 4) != 4 || data[9] != 17)
+	if (!data || len < 28 || (data[0] >> 4) != 4 ||
+	    data[9] != IPPROTO_UDP)
 		return;
 
 	ip_header_len = (data[0] & 0x0f) * 4;
@@ -768,6 +769,7 @@ static void trace_tun_dns_packet(struct openconnect_info *vpninfo,
 		     data[16], data[17], data[18], data[19], dst_port,
 		     len, dns_id, !!(dns_flags & 0x8000), dns_rcode);
 }
+#endif
 
 int os_read_tun(struct openconnect_info *vpninfo, struct pkt *pkt)
 {
@@ -785,8 +787,10 @@ int os_read_tun(struct openconnect_info *vpninfo, struct pkt *pkt)
 		return -1;
 
 	pkt->len = len - prefix_size;
+#ifdef OPENCONNECT_REDIECT_TUN_DNS
 	redirect_tun_dns_out(vpninfo, pkt->data, pkt->len);
 	trace_tun_dns_packet(vpninfo, "out", pkt->data, pkt->len);
+#endif
 	return 0;
 }
 
@@ -795,8 +799,10 @@ int os_write_tun(struct openconnect_info *vpninfo, struct pkt *pkt)
 	unsigned char *data = pkt->data;
 	int len = pkt->len;
 
+#ifdef OPENCONNECT_REDIECT_TUN_DNS
 	redirect_tun_dns_in(vpninfo, data, len);
 	trace_tun_dns_packet(vpninfo, "in", data, len);
+#endif
 
 #ifdef TUN_HAS_AF_PREFIX
 	if (!vpninfo->script_tun) {
@@ -846,8 +852,10 @@ int os_write_tun(struct openconnect_info *vpninfo, struct pkt *pkt)
 
 void os_shutdown_tun(struct openconnect_info *vpninfo)
 {
+#ifdef OPENCONNECT_REDIECT_TUN_DNS
 	free(vpninfo->tun_dns_redirect_state);
 	vpninfo->tun_dns_redirect_state = NULL;
+#endif
 
 	if (vpninfo->script_tun) {
 		/* nuke the whole process group */
