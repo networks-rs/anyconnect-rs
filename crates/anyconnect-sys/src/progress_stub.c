@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 
 void anyconnect_rs_discard_progress(void *privdata, int level, const char *fmt, ...)
 {
@@ -18,6 +21,7 @@ void anyconnect_rs_discard_progress(void *privdata, int level, const char *fmt, 
 	time_t now;
 	struct tm tm_now;
 	char stamp[32];
+	long log_size;
 
 	(void)privdata;
 
@@ -48,10 +52,29 @@ void anyconnect_rs_discard_progress(void *privdata, int level, const char *fmt, 
 		if (n <= 0 || (size_t)n >= sizeof(path)) {
 			return;
 		}
-		log = fopen(path, "a");
+		log = fopen(path, "a+");
 		if (!log) {
 			return;
 		}
+		if (fseek(log, 0, SEEK_END) == 0) {
+			log_size = ftell(log);
+			if (log_size >= 512L * 1024L) {
+				char rotated[1030];
+				fclose(log);
+				if (snprintf(rotated, sizeof(rotated), "%s.1", path) <= 0) {
+					return;
+				}
+				remove(rotated);
+				rename(path, rotated);
+				log = fopen(path, "a");
+				if (!log) {
+					return;
+				}
+			}
+		}
+#if !defined(_WIN32)
+		chmod(path, 0600);
+#endif
 		now = time(NULL);
 #if defined(_WIN32)
 		if (localtime_s(&tm_now, &now) != 0) {
