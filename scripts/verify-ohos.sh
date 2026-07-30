@@ -55,14 +55,14 @@ for target in $targets; do
         test -x "$tool"
     done
 
-    echo "building libxml2 and anyconnect-rs for $target"
-    libxml2=$("$root/tests/platform/ohos/build-libxml2.sh" "$target" | tail -n 1)
-    common_env="CC_$underscored=$linker AR_$underscored=$ar RANLIB_$underscored=$ranlib CARGO_TARGET_${upper}_LINKER=$linker ${upper}_ANYCONNECT_LIBXML2_DIR=$libxml2"
+    echo "building vendored libxml2 and anyconnect-rs for $target"
+    common_env="CC_$underscored=$linker AR_$underscored=$ar RANLIB_$underscored=$ranlib CARGO_TARGET_${upper}_LINKER=$linker"
 
     # shellcheck disable=SC2086
     env LC_ALL=C LANG=C $common_env \
         cargo test --manifest-path "$root/Cargo.toml" -p anyconnect \
-        --target "$target" --features vendored-openssl --release --no-run
+        --target "$target" \
+        --features vendored-libxml2,vendored-openssl --release --no-run
     # shellcheck disable=SC2086
     env LC_ALL=C LANG=C $common_env \
         cargo build --manifest-path "$root/tests/ohos-e2e/runner/Cargo.toml" \

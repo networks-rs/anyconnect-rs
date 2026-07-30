@@ -2,6 +2,8 @@
 mod common;
 #[path = "build/platform/mod.rs"]
 mod platform;
+#[path = "build/vendor/mod.rs"]
+mod vendor;
 
 fn main() {
     let context = common::BuildContext::from_env();

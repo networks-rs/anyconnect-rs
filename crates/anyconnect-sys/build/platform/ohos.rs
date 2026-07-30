@@ -26,20 +26,25 @@ impl PlatformBuild for Ohos {
     }
 
     fn discover_libxml2(&self, context: &BuildContext) -> Dependency {
-        dependency_override(
-            LIBXML2_ENV,
-            "ANYCONNECT_LIBXML2_LIBS",
-            Some("libxml2"),
-            &["xml2"],
-            "libxml/parser.h",
-            "libxml2 public header",
+        let force_vendored = env::var_os("CARGO_FEATURE_VENDORED_LIBXML2").is_some();
+        if !force_vendored {
+            if let Some(dependency) = dependency_override(
+                LIBXML2_ENV,
+                "ANYCONNECT_LIBXML2_LIBS",
+                Some("libxml2"),
+                &["xml2"],
+                "libxml/parser.h",
+                "libxml2 public header",
+            ) {
+                return dependency;
+            }
+        }
+
+        crate::vendor::libxml2::build_ohos(
+            context,
+            &native_compiler(context),
+            &self.native_archiver(context),
         )
-        .unwrap_or_else(|| {
-            panic!(
-                "could not find libxml2 for `{}`; set {LIBXML2_ENV} to the OpenHarmony prefix",
-                context.target
-            )
-        })
     }
 
     fn discover_zlib(&self, context: &BuildContext) -> Dependency {
@@ -70,21 +75,13 @@ impl PlatformBuild for Ohos {
         build: &mut cc::Build,
     ) {
         if target_tool_override("CC", &context.target).is_none() {
-            build.compiler(
-                sdk_native()
-                    .join("llvm/bin")
-                    .join(format!("{}-clang", context.target)),
-            );
+            build.compiler(native_compiler(context));
         }
     }
 
     fn configure_compiler(&self, context: &BuildContext, build: &mut cc::Build) {
         if target_tool_override("CC", &context.target).is_none() {
-            build.compiler(
-                sdk_native()
-                    .join("llvm/bin")
-                    .join(format!("{}-clang", context.target)),
-            );
+            build.compiler(native_compiler(context));
         }
     }
 
@@ -102,11 +99,7 @@ impl PlatformBuild for Ohos {
         if !context.target.starts_with("armv7-") {
             return;
         }
-        let compiler = target_tool_override("CC", &context.target).unwrap_or_else(|| {
-            sdk_native()
-                .join("llvm/bin")
-                .join(format!("{}-clang", context.target))
-        });
+        let compiler = native_compiler(context);
         let output = Command::new(&compiler)
             .arg("-print-libgcc-file-name")
             .output()
@@ -140,6 +133,14 @@ impl PlatformBuild for Ohos {
         });
         println!("cargo:rustc-link-search=native={}", lib_dir.display());
     }
+}
+
+fn native_compiler(context: &BuildContext) -> PathBuf {
+    target_tool_override("CC", &context.target).unwrap_or_else(|| {
+        sdk_native()
+            .join("llvm/bin")
+            .join(format!("{}-clang", context.target))
+    })
 }
 
 fn sdk_native() -> PathBuf {

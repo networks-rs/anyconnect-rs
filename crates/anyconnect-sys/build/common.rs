@@ -211,6 +211,7 @@ fn emit_rerun_rules() {
         ZLIB_ENV,
         OPENSSL_ENV,
         "ANYCONNECT_LIBXML2_LIBS",
+        "CARGO_FEATURE_VENDORED_LIBXML2",
         "ANYCONNECT_ZLIB_LIBS",
         "DEP_OPENSSL_INCLUDE",
         "DEP_OPENSSL_ROOT",
@@ -662,11 +663,12 @@ fn build_configuration(
     dependencies: &Dependencies,
 ) -> String {
     format!(
-        "native_build_revision=13\nopenconnect_commit={OPENCONNECT_COMMIT}\nplatform={}\ntarget={}\nhost={}\nmode={}\nrediect_tun_dns={}\nlinker={:?}\nopenssl={:?}\nlibxml2={:?}\nzlib={:?}\n",
+        "native_build_revision=14\nopenconnect_commit={OPENCONNECT_COMMIT}\nplatform={}\ntarget={}\nhost={}\nmode={}\nvendored_libxml2={}\nrediect_tun_dns={}\nlinker={:?}\nopenssl={:?}\nlibxml2={:?}\nzlib={:?}\n",
         platform.configuration_tag(context),
         context.target,
         context.host,
         mode.as_str(),
+        env::var_os("CARGO_FEATURE_VENDORED_LIBXML2").is_some(),
         env::var_os(REDIECT_TUN_DNS_FEATURE_ENV).is_some(),
         target_tool_override("LD", &context.target),
         dependencies.openssl,

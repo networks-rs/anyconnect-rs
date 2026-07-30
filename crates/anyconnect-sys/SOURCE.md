@@ -59,3 +59,18 @@ On Android, `openssl-src` intentionally disables OpenSSL's `FILE *` helpers.
 The two `src/android_openssl_stdio.*` shim files restore the four helpers used
 by OpenConnect in terms of OpenSSL's public BIO API; the pinned OpenConnect
 source itself remains unmodified.
+
+## Bundled OpenHarmony libxml2
+
+OpenConnect requires libxml2 for authentication forms and protocol
+configuration XML. The OpenHarmony Native SDK does not ship its public
+development headers or link library, so `anyconnect-sys` carries the minimal
+libxml2 2.15.3 source set needed to produce a static library for OHOS targets.
+
+The source is compiled with the selected OHOS Clang toolchain and linked into
+the final native artifact. No build-time download or CMake invocation is
+required. Consumers can still provide `ANYCONNECT_LIBXML2_DIR`; enabling
+`vendored-libxml2` forces the bundled source instead.
+
+Version, checksum, configuration, omitted components, and licensing are
+recorded in `vendor/libxml2/SOURCE.md` and `vendor/libxml2/Copyright`.

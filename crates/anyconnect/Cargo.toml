@@ -13,6 +13,7 @@ license = "MIT OR Apache-2.0"
 default = ["static", "rust-dns"]
 static = ["anyconnect-sys/static"]
 vendored-openssl = ["anyconnect-sys/vendored-openssl"]
+vendored-libxml2 = ["anyconnect-sys/vendored-libxml2"]
 rust-dns = ["dep:hickory-resolver", "dep:tokio"]
 rediect-tun-dns = ["anyconnect-sys/rediect-tun-dns"]
 

@@ -17,6 +17,7 @@ include = [
     "src/**",
     "SOURCE.md",
     "build-aux/openconnect-9.20/**",
+    "vendor/libxml2/**",
     "vendor/openconnect/**",
     "!vendor/openconnect/.git",
 ]
@@ -28,6 +29,9 @@ default = ["static"]
 static = []
 # Mirrors rust-openssl's source-build option for the TLS dependency.
 vendored-openssl = ["openssl-sys/vendored"]
+# Forces the bundled static libxml2 build on OpenHarmony. OpenHarmony also
+# falls back to this source automatically when no dependency prefix is set.
+vendored-libxml2 = []
 # Redirect DNS packets already routed into the caller-owned TUN to the first
 # headend-provided DNS server, restoring the original response source address.
 # This is required by OpenHarmony compatibility environments and is opt-in for

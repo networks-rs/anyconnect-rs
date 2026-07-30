@@ -1,0 +1,2 @@
+# Preserve imported third-party source formatting verbatim.
+crates/anyconnect-sys/vendor/libxml2/** -whitespace

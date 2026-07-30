@@ -130,6 +130,7 @@ and use `CommandHandle` to send cancel, pause, detach, or statistics commands.
 | `rust-dns`         | Yes     | Exposes the Hickory-based `HickoryDnsResolver` on Unix targets.                                                                                                                             |
 | `vendored-openssl` | No      | Builds OpenSSL through `openssl-src` instead of discovering a system installation.                                                                                                          |
 | `rediect-tun-dns`  | No      | Redirects DNS packets already routed into a caller-owned TUN to the first headend DNS server and restores the response source address. Intended for OpenHarmony compatibility environments. |
+| `vendored-libxml2` | No      | Forces bundled static libxml2 on OpenHarmony; OHOS also uses it automatically when no external prefix is configured. |
 
 Common build modes:
 
@@ -140,8 +141,8 @@ cargo build
 # Static OpenConnect and source-built OpenSSL
 cargo build --features vendored-openssl
 
-# OpenHarmony caller-owned TUN with compatibility-environment DNS forwarding
-cargo build --features rediect-tun-dns
+# OpenHarmony with bundled TLS/XML dependencies and TUN DNS forwarding
+cargo build --features vendored-openssl,vendored-libxml2,rediect-tun-dns
 
 # Shared OpenConnect while retaining Rust DNS
 cargo build --no-default-features --features rust-dns
@@ -167,7 +168,10 @@ Cargo packages produced by this workspace contain both source inputs, so
 consumers do not need Git, Autoconf, Automake, or Libtool.
 
 The source build requires a C compiler, POSIX shell, `make`, `pkg-config`,
-libxml2, zlib, and OpenSSL. Discovery can be overridden with:
+zlib, and OpenSSL. Desktop and other mobile targets discover libxml2 from the
+build environment. OpenHarmony uses the bundled libxml2 2.15.3 source when no
+explicit prefix is provided, without network access or CMake. Discovery can be
+overridden with:
 
 | Variable                   | Purpose                                            |
 | -------------------------- | -------------------------------------------------- |
@@ -361,10 +365,11 @@ export OHOS_SDK_NATIVE=/path/to/sdk/default/openharmony/native
 ./scripts/verify-ohos.sh
 ```
 
-The script builds pinned static libxml2 and vendored OpenSSL, then compiles
-OpenConnect and the safe runner. OpenConnect, OpenSSL, and libxml2 are included
-in the resulting native artifact. zlib is deliberately supplied by the
-operating system: the final OHOS shared object has `DT_NEEDED: libz.so`.
+The script builds bundled static libxml2 and vendored OpenSSL, then compiles
+OpenConnect and the safe runner. It performs no separate libxml2 download.
+OpenConnect, OpenSSL, and libxml2 are included in the resulting native
+artifact. zlib is deliberately supplied by the operating system: the final
+OHOS shared object has `DT_NEEDED: libz.so`.
 
 Run the HAP harness on a connected device or emulator:
 
