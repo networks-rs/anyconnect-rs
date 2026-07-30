@@ -216,6 +216,10 @@ OpenHarmony VPN services:
 - XML profile hash caching, XML POST compatibility, log level, and certificate
   expiry warning controls.
 
+OpenHarmony clients can pass `OpenHarmony` to `Client::set_reported_os`; the
+vendored OpenConnect source accepts it and emits that value as the AnyConnect
+device identifier instead of rejecting it as an unknown platform.
+
 ### DNS
 
 For mobile services, prefer DNS servers supplied by the active network:

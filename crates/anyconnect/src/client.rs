@@ -616,6 +616,10 @@ impl Client {
         )
     }
 
+    /// Sets the platform identifier sent in AnyConnect authentication XML.
+    ///
+    /// In addition to OpenConnect's upstream platform identifiers, the
+    /// source-built library accepts `OpenHarmony` for HarmonyOS clients.
     pub fn set_reported_os(&mut self, os: impl AsRef<str>) -> Result<()> {
         self.call_string(os.as_ref(), "set reported OS", |raw, value| {
             // SAFETY: raw and value are live for this call.

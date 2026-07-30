@@ -628,8 +628,8 @@ int openconnect_setup_csd(struct openconnect_info *, uid_t, int silent, const ch
 void openconnect_set_xmlpost(struct openconnect_info *, int enable);
 
 /* Valid choices are: "linux", "linux-64", "win", "mac-intel",
-   "android", and "apple-ios". This also selects the corresponding CSD
-   trojan binary. */
+   "android", "apple-ios", and "OpenHarmony". This also selects the
+   corresponding CSD trojan binary. */
 int openconnect_set_reported_os(struct openconnect_info *, const char *os);
 
 int openconnect_set_version_string(struct openconnect_info *vpninfo,

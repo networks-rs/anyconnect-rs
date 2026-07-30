@@ -399,6 +399,7 @@ fn preselected_group_is_present_in_initial_xml_post() {
     let server = spawn_server(2, None, |index, body, _| match index {
         0 => {
             require(body, r#"type="init""#)?;
+            require(body, "<device-id>OpenHarmony</device-id>")?;
             require(body, "<group-select>primary</group-select>")?;
             require_absent(body, "single-sign-on-v2")?;
             require_absent(body, "single-sign-on-external-browser")?;
@@ -410,6 +411,7 @@ fn preselected_group_is_present_in_initial_xml_post() {
         }
         1 => {
             require(body, r#"type="auth-reply""#)?;
+            require(body, "<device-id>OpenHarmony</device-id>")?;
             require(body, "<group-select>primary</group-select>")?;
             require(body, "<username>primary-user</username>")?;
             require(body, "<password>primary-secret</password>")?;
@@ -444,6 +446,9 @@ fn preselected_group_is_present_in_initial_xml_post() {
     client
         .set_auth_group(Some("primary"))
         .expect("set initial auth group");
+    client
+        .set_reported_os("OpenHarmony")
+        .expect("set OpenHarmony reported OS");
     client.set_external_auth_allowed(false);
     let auth_result = client.obtain_cookie();
     let requests = server.finish();

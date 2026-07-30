@@ -30,6 +30,10 @@ They only expose state that the upstream CLI already configures directly.
 Keeping the symbols namespaced avoids claiming an upstream OpenConnect ABI and
 keeps future source updates easy to audit.
 
+It also extends the reported-OS allow-list with `OpenHarmony`. OpenConnect 9.20
+otherwise rejects that platform identifier before serializing the AnyConnect
+authentication XML. This does not add or change a public ABI.
+
 For Git checkouts, initialize the source with:
 
 ```text

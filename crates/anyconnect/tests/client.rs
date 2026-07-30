@@ -82,6 +82,14 @@ fn mobile_and_tunnel_controls_are_safe_before_connecting() {
     assert!(client.dtls_compression().is_none());
 }
 
+#[test]
+fn openharmony_is_an_accepted_reported_os() {
+    let mut client = Client::builder().build().unwrap();
+
+    client.set_reported_os("OpenHarmony").unwrap();
+    assert!(client.set_reported_os("unsupported-platform").is_err());
+}
+
 #[cfg(unix)]
 #[test]
 fn borrowed_tun_descriptor_keeps_platform_owner_alive() {
