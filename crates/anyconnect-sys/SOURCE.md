@@ -19,20 +19,28 @@ release overlay under `OUT_DIR` before compiling. This preserves the previous
 release-tarball build without requiring Autoconf, Automake, or Libtool on
 consumer machines. Files present in both inputs are byte-identical.
 
-The vendored tree carries two namespaced `anyconnect_rs_*` library extensions:
+The vendored tree carries three namespaced `anyconnect_rs_*` library extensions:
 
 - initialize `vpninfo->authgroup` before the first Cisco XML POST, matching the
   OpenConnect CLI `--authgroup` behavior;
 - control `vpninfo->no_external_auth`, matching the CLI
-  `--no-external-auth` behavior.
+  `--no-external-auth` behavior;
+- notify the caller (`anyconnect_rs_set_reconnecting_handler`) when an active
+  tunnel enters `ssl_reconnect()`, complementing OpenConnect's existing
+  `openconnect_set_reconnected_handler`.
 
-They only expose state that the upstream CLI already configures directly.
-Keeping the symbols namespaced avoids claiming an upstream OpenConnect ABI and
-keeps future source updates easy to audit.
+They only expose state and lifecycle transitions that OpenConnect already
+maintains internally. Keeping the symbols namespaced avoids claiming an
+upstream OpenConnect ABI and keeps future source updates easy to audit.
 
-It also extends the reported-OS allow-list with `OpenHarmony`. OpenConnect 9.20
-otherwise rejects that platform identifier before serializing the AnyConnect
-authentication XML. This does not add or change a public ABI.
+It also carries two narrow compatibility fixes in the vendored OpenConnect 9.20
+source:
+
+- extends the reported-OS allow-list with `OpenHarmony`, which OpenConnect 9.20
+  otherwise rejects before serializing the AnyConnect authentication XML;
+- fixes `fetch_config()` on non-443 ports so it sends `GET <profile_url>` while
+  relying on the existing `Host: <host>:<port>` header instead of appending
+  `:<port>` to the request path.
 
 For Git checkouts, initialize the source with:
 

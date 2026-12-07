@@ -1209,6 +1209,9 @@ int ssl_reconnect(struct openconnect_info *vpninfo)
 	free_pkt(vpninfo, vpninfo->tun_pkt);
 	vpninfo->tun_pkt = NULL;
 
+	if (tun_up && vpninfo->reconnecting)
+		vpninfo->reconnecting(vpninfo->cbdata);
+
 	while (1) {
 		if (tun_up)
 			script_config_tun(vpninfo, "attempt-reconnect");

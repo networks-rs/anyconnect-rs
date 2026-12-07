@@ -136,6 +136,7 @@ OPENCONNECT_PRIVATE {
  global: @SYMVER_TIME@ @SYMVER_GETLINE@ @SYMVER_JAVA@ @SYMVER_ASPRINTF@ @SYMVER_VASPRINTF@ @SYMVER_WIN32_STRERROR@ @SYMVER_WIN32_SETENV@
 	anyconnect_rs_set_authgroup;
 	anyconnect_rs_set_external_auth_allowed;
+	anyconnect_rs_set_reconnecting_handler;
 	openconnect_get_tls_library_version;
 	openconnect_fopen_utf8;
 	openconnect_open_utf8;

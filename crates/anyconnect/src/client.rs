@@ -87,6 +87,7 @@ struct CallbackState {
     protect_socket: Option<Box<SocketHandler>>,
     statistics: Option<Box<StatisticsHandler>>,
     setup_tun: Option<Box<EventHandler>>,
+    reconnecting: Option<Box<EventHandler>>,
     reconnected: Option<Box<EventHandler>>,
     token_mode: TokenMode,
     token_lock: Option<Box<TokenLockHandler>>,
@@ -112,6 +113,7 @@ pub struct ClientBuilder {
     protect_socket: Option<Box<SocketHandler>>,
     statistics: Option<Box<StatisticsHandler>>,
     setup_tun: Option<Box<EventHandler>>,
+    reconnecting: Option<Box<EventHandler>>,
     reconnected: Option<Box<EventHandler>>,
     token_lock: Option<Box<TokenLockHandler>>,
     token_unlock: Option<Box<TokenUnlockHandler>>,
@@ -133,6 +135,7 @@ impl Default for ClientBuilder {
             protect_socket: None,
             statistics: None,
             setup_tun: None,
+            reconnecting: None,
             reconnected: None,
             token_lock: None,
             token_unlock: None,
@@ -229,6 +232,13 @@ impl ClientBuilder {
         self
     }
 
+    /// Invoked when an active tunnel enters transport reconnection (`ssl_reconnect`).
+    #[must_use]
+    pub fn reconnecting_handler(mut self, handler: impl FnMut() + Send + 'static) -> Self {
+        self.reconnecting = Some(Box::new(handler));
+        self
+    }
+
     #[must_use]
     pub fn reconnected_handler(mut self, handler: impl FnMut() + Send + 'static) -> Self {
         self.reconnected = Some(Box::new(handler));
@@ -289,6 +299,7 @@ impl ClientBuilder {
             protect_socket: self.protect_socket,
             statistics: self.statistics,
             setup_tun: self.setup_tun,
+            reconnecting: self.reconnecting,
             reconnected: self.reconnected,
             token_mode: TokenMode::None,
             token_lock: self.token_lock,
@@ -380,6 +391,12 @@ impl Client {
                 anyconnect_sys::openconnect_set_setup_tun_handler(
                     self.raw.as_ptr(),
                     Some(report_setup_tun),
+                );
+            }
+            if self.callbacks.reconnecting.is_some() {
+                anyconnect_sys::anyconnect_rs_set_reconnecting_handler(
+                    self.raw.as_ptr(),
+                    Some(report_reconnecting),
                 );
             }
             if self.callbacks.reconnected.is_some() {
@@ -1522,6 +1539,10 @@ unsafe extern "C" fn report_statistics(
 
 unsafe extern "C" fn report_setup_tun(private: *mut c_void) {
     invoke_event(private, |state| state.setup_tun.as_mut());
+}
+
+unsafe extern "C" fn report_reconnecting(private: *mut c_void) {
+    invoke_event(private, |state| state.reconnecting.as_mut());
 }
 
 unsafe extern "C" fn report_reconnected(private: *mut c_void) {

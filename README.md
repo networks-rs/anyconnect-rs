@@ -207,7 +207,8 @@ therefore uses Rust's GNU/gnullvm targets.
 The safe API exposes the non-UI controls required by Android, iOS, and
 OpenHarmony VPN services:
 
-- caller-owned TUN descriptors and TUN setup callbacks;
+- caller-owned TUN descriptors, TUN setup callbacks, and transport reconnect
+  (`reconnecting_handler` / `reconnected_handler`) callbacks;
 - socket protection callbacks;
 - Rust or platform-provided DNS;
 - requested MTU, DPD, PFS, TOS propagation, IPv6/DTLS controls, and connection

@@ -603,6 +603,12 @@ void anyconnect_rs_set_external_auth_allowed(struct openconnect_info *vpninfo,
 	vpninfo->no_external_auth = !allowed;
 }
 
+void anyconnect_rs_set_reconnecting_handler(struct openconnect_info *vpninfo,
+					    anyconnect_rs_reconnecting_vfn reconnecting_fn)
+{
+	vpninfo->reconnecting = reconnecting_fn;
+}
+
 const char *add_option_dup(struct oc_vpn_option **list,
 			   const char *opt,
 			   const char *val, int val_len)

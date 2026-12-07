@@ -642,6 +642,9 @@ int anyconnect_rs_set_authgroup(struct openconnect_info *vpninfo,
 			       const char *authgroup);
 void anyconnect_rs_set_external_auth_allowed(struct openconnect_info *vpninfo,
 					      unsigned allowed);
+typedef void (*anyconnect_rs_reconnecting_vfn) (void *privdata);
+void anyconnect_rs_set_reconnecting_handler(struct openconnect_info *vpninfo,
+					    anyconnect_rs_reconnecting_vfn reconnecting_fn);
 int openconnect_set_mobile_info(struct openconnect_info *vpninfo,
 				const char *mobile_platform_version,
 				const char *mobile_device_type,

@@ -1058,10 +1058,8 @@ static int fetch_config(struct openconnect_info *vpninfo)
 
 	buf = buf_alloc();
 
-	if (vpninfo->port != 443)
-		buf_append(buf, "GET %s:%d HTTP/1.1\r\n", vpninfo->profile_url, vpninfo->port);
-	else
-		buf_append(buf, "GET %s HTTP/1.1\r\n", vpninfo->profile_url);
+	/* Host header already includes :port via cstp_common_headers()/http_common_headers(). */
+	buf_append(buf, "GET %s HTTP/1.1\r\n", vpninfo->profile_url);
 	cstp_common_headers(vpninfo, buf);
 	buf_append(buf, "\r\n");
 
